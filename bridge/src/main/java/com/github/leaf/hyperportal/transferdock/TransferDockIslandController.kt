@@ -28,6 +28,7 @@ import android.view.DragEvent
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.HorizontalScrollView
@@ -73,6 +74,9 @@ internal class TransferDockIslandController(
     private var clearing = false
     private var touchTarget: WeakReference<ViewGroup>? = null
     private var panelDownTime = -1L
+    private var panelDown: MotionEvent? = null
+    private var panelGesture: TransferDockPanelGesture? = null
+    private var dispatchingNativeDown = false
     private var outboundWindow: WeakReference<View>? = null
     private var items = emptyList<TransferDockItem>()
     private var latestImagePreview: Bitmap? = null
@@ -88,6 +92,10 @@ internal class TransferDockIslandController(
         if (enabled == value) return
         enabled = value
         if (enabled) refreshItems() else {
+            releasePanelDown()
+            touchTarget = null
+            panelGesture = null
+            panelDownTime = -1L
             setIncoming(false)
             saved = false
             saving = false
@@ -215,17 +223,75 @@ internal class TransferDockIslandController(
     }
 
     fun dispatchPanelTouch(window: View, event: MotionEvent, mayStart: Boolean): Boolean {
+        // The saved real DOWN re-enters this hook when an upward swipe is handed
+        // back to the native window. Do not capture it as another panel gesture.
+        if (dispatchingNativeDown) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            releasePanelDown()
             touchTarget = null
+            panelGesture = null
+            panelDownTime = -1L
             if (!mayStart || !enabled || !canShow()) return false
             val target = panelAt(window, event.x.toInt(), event.y.toInt()) ?: return false
             touchTarget = WeakReference(target)
             panelDownTime = event.downTime
+            panelDown = MotionEvent.obtain(event)
+            panelGesture = TransferDockPanelGesture(
+                event.rawX, event.rawY, ViewConfiguration.get(window.context).scaledTouchSlop,
+            )
         }
+        if (panelDownTime != event.downTime) return false
+        val gesture = panelGesture ?: return false
+        if (gesture.owner == TransferDockPanelGesture.Owner.NATIVE) return false
         val target = touchTarget ?: return false
+        if (outboundWindow != null || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            gesture.keepInPanel()
+        }
+        val down = panelDown
+        if (event.actionMasked == MotionEvent.ACTION_MOVE && down != null &&
+            gesture.move(event.rawX, event.rawY) == TransferDockPanelGesture.Owner.NATIVE
+        ) {
+            panelDown = null
+            touchTarget = null
+            try {
+                // Cancel clicks/long presses before the system starts its own tracking.
+                val cancel = MotionEvent.obtain(event)
+                try {
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    dispatchToPanel(window, target, cancel)
+                } finally {
+                    cancel.recycle()
+                }
+                dispatchingNativeDown = true
+                window.dispatchTouchEvent(down)
+                // The native content may block children without consuming DOWN.
+                // Prime its interceptor with this MOVE even when ViewGroup has
+                // no child touch target; normal dispatch then drives onTouchEvent.
+                (window as? ViewGroup)?.onInterceptTouchEvent(event)
+            } finally {
+                dispatchingNativeDown = false
+                down.recycle()
+            }
+            Log.d(TAG, "Handed upward panel swipe to the native island")
+            // The caller proceeds with this MOVE and all remaining events. The
+            // native interactor owns tracking, thresholds, collapse and spring-back.
+            return false
+        }
+        if (gesture.owner == TransferDockPanelGesture.Owner.PANEL) releasePanelDown()
+        dispatchToPanel(window, target, event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             touchTarget = null
+            releasePanelDown()
         }
+        return true
+    }
+
+    private fun releasePanelDown() {
+        panelDown?.recycle()
+        panelDown = null
+    }
+
+    private fun dispatchToPanel(window: View, target: WeakReference<ViewGroup>, event: MotionEvent) {
         target.get()?.takeIf { it.isAttachedToWindow && it.rootView === window }?.let { host ->
             val translated = MotionEvent.obtain(event)
             try {
@@ -240,17 +306,19 @@ internal class TransferDockIslandController(
                 translated.recycle()
             }
         }
-        return true
     }
 
     fun isPanelGesture(window: View, event: MotionEvent): Boolean {
         if (!enabled) return false
-        if (panelDownTime == event.downTime) return true
+        if (panelDownTime == event.downTime) {
+            return panelGesture?.owner != TransferDockPanelGesture.Owner.NATIVE
+        }
         if (event.actionMasked != MotionEvent.ACTION_DOWN) return false
         val location = IntArray(2)
         window.getLocationOnScreen(location)
         if (panelAt(window, event.rawX.toInt() - location[0], event.rawY.toInt() - location[1]) == null) return false
         panelDownTime = event.downTime
+        panelGesture = null
         return true
     }
 
@@ -446,6 +514,9 @@ internal class TransferDockIslandController(
         if (!started) {
             finishOutbound()
             Log.w(TAG, "The system rejected the transfer dock drag")
+        } else if (useCard) {
+            panelGesture?.keepInPanel()
+            releasePanelDown()
         }
         return started
     }

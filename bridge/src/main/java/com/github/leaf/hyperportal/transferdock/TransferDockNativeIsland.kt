@@ -218,6 +218,8 @@ internal class TransferDockNativeIsland(private val context: Context, private va
                         }
                         if (handled == true) true else chain.proceed()
                     }
+                    // External status-bar touch must yield too once the panel
+                    // hands an upward gesture back to the native window.
                     hookExternalTouch(xposed, loader, expanded, currentData, extras, dock)
                     xposed.hook(longPress).setId("hyperportal-dock-long-press").intercept { chain ->
                         val handled = guard {
