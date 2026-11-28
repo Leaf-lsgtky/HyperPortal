@@ -35,6 +35,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.github.leaf.hyperportal.R
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.Executor
@@ -276,7 +277,7 @@ internal class TransferDockIslandController(
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         val clear = ImageView(uiContext).apply {
-            setImageResource(android.R.drawable.ic_menu_delete)
+            setImageDrawable(TransferDockRes.getHyperContext(context).getDrawable(R.drawable.ic_miuix_delete))
             setColorFilter(Color.WHITE)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             contentDescription = "清空中转站"
