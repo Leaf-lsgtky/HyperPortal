@@ -30,7 +30,7 @@ import java.util.function.Supplier
 
 /** The plug-in owns the island window, the focus views and their transitions. */
 internal class TransferDockNativeIsland(private val context: Context, private val worker: Executor) {
-    private var published: String? = null
+    private var published: Pair<String, String>? = null
     private val dockIcon by lazy {
         val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
         BuiltInIconDrawable.create(BuiltInIconDrawable.TYPE_TRANSFER_DOCK).apply {
@@ -40,10 +40,12 @@ internal class TransferDockNativeIsland(private val context: Context, private va
         Icon.createWithBitmap(bitmap)
     }
 
-    fun show(right: String?) {
-        if (right == published) return
+    fun show(right: String?, appBar: Boolean = false) {
+        val title = if (appBar) "应用条" else TITLE
+        val snapshot = right?.let { title to it }
+        if (snapshot == published) return
         val updating = published != null
-        published = right
+        published = snapshot
         worker.execute {
             try {
                 val manager = context.getSystemService(NotificationManager::class.java)
@@ -71,7 +73,7 @@ internal class TransferDockNativeIsland(private val context: Context, private va
                     .put("bigIslandArea", JSONObject()
                         .put("imageTextInfoLeft", JSONObject().put("type", 1)
                             .put("picInfo", picture)
-                            .put("textInfo", JSONObject().put("title", TITLE)))
+                            .put("textInfo", JSONObject().put("title", title)))
                         .put("imageTextInfoRight", JSONObject().put("type", 2)
                             .put("textInfo", JSONObject().put("title", right))))
                     .put("smallIslandArea", JSONObject().put("picInfo", picture))
@@ -84,7 +86,7 @@ internal class TransferDockNativeIsland(private val context: Context, private va
                 val panel = RemoteViews(PORTAL_PACKAGE, R.layout.hyperportal_transfer_dock_focus)
                 val notification = Notification.Builder(context, CHANNEL)
                     .setSmallIcon(dockIcon)
-                    .setContentTitle(TITLE)
+                    .setContentTitle(title)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
                     .setVisibility(Notification.VISIBILITY_SECRET)
@@ -120,6 +122,13 @@ internal class TransferDockNativeIsland(private val context: Context, private va
         private var hitRect: Rect? = null
         private var isCurrentSummary: ((View) -> Boolean)? = null
         private var openSummary: Runnable? = null
+        private var panelIsCurrent: ((View) -> Boolean)? = null
+        private var dragHookReady = false
+
+        @JvmStatic
+        fun isAvailable() = dragHookReady && panelIsCurrent != null
+
+        fun isInteractivePanel(host: View): Boolean = guard { panelIsCurrent?.invoke(host) } == true
 
         @JvmStatic
         fun install(xposed: XposedInterface, loader: ClassLoader, dock: Supplier<TransferDockIslandController?>) {
@@ -136,8 +145,13 @@ internal class TransferDockNativeIsland(private val context: Context, private va
                         val nativeResult = chain.proceed()
                         return@intercept guard { controller.onNativeDrag(window, event) } == true || nativeResult == true
                     }
-                    if (guard { controller.onNativeDrag(window, event) } == true) true else chain.proceed()
+                    val appBarDrop = event.action == DragEvent.ACTION_DROP && controller.ownsAppBarDrag()
+                    val handled = guard { controller.onNativeDrag(window, event) } == true
+                    // A rejected app-bar drop must remain rejected, even if an animation
+                    // child accidentally accepts it. WMS then retains its native fly-back.
+                    if (handled || appBarDrop) handled else chain.proceed()
                 }
+                dragHookReady = true
             } catch (e: Exception) {
                 Log.w(TAG, "Native island drag dispatch unavailable", e)
             }
@@ -165,8 +179,10 @@ internal class TransferDockNativeIsland(private val context: Context, private va
             return view.isAttachedToWindow && guard { isCurrentSummary?.invoke(view) } == true
         }
 
-        fun requestOpen() {
-            openSummary?.run()
+        fun requestOpen(): Boolean {
+            val open = openSummary ?: return false
+            open.run()
+            return true
         }
 
         private fun bind(xposed: XposedInterface, loader: ClassLoader, dock: Supplier<TransferDockIslandController?>) {
@@ -185,6 +201,12 @@ internal class TransferDockNativeIsland(private val context: Context, private va
                 val fakeBig = base.getMethod("getFakeBigIsland")
                 val longPress = window.declaredMethods.first { it.name == "onLongPress" && it.parameterCount == 3 }
                 val expanded = window.getMethod("getCurrentExpandedState")
+                // Top-mode capability is optional. An older plug-in must retain
+                // the already-working dock and native upward-swipe hooks.
+                val coordinator = runCatching { base.getMethod("getDynamicIslandEventCoordinator") }.getOrNull()
+                val animRunning = coordinator?.let {
+                    runCatching { it.returnType.getMethod("getWindowAnimRunning") }.getOrNull()
+                }
                 val dispatchTouch = window.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java)
                 val observer = SummaryObserver(currentData, extras, state, click, big, small, fakeBig, dock)
 
@@ -221,6 +243,16 @@ internal class TransferDockNativeIsland(private val context: Context, private va
                     // External status-bar touch must yield too once the panel
                     // hands an upward gesture back to the native window.
                     hookExternalTouch(xposed, loader, expanded, currentData, extras, dock)
+                    if (coordinator != null && animRunning != null) panelIsCurrent = { host ->
+                        var parent: View? = host
+                        while (parent != null && !real.isInstance(parent)) parent = parent.parent as? View
+                        val owner = parent
+                        owner != null && owner.rootView.javaClass.name == WINDOW_VIEW &&
+                            expanded.invoke(owner.rootView) === owner &&
+                            isDock(currentData.invoke(owner), extras) &&
+                            state.invoke(owner)?.javaClass?.simpleName == "Expanded" &&
+                            coordinator.invoke(owner)?.let { animRunning.invoke(it) == false } == true
+                    }
                     xposed.hook(longPress).setId("hyperportal-dock-long-press").intercept { chain ->
                         val handled = guard {
                             val pressed = chain.args[0] as? View

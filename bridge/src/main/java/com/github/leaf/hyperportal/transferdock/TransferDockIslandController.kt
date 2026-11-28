@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
@@ -37,6 +38,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.github.leaf.hyperportal.R
+import com.github.leaf.hyperportal.view.ColorOSDockBar
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.Executor
@@ -47,6 +49,7 @@ internal class TransferDockIslandController(
     private val main: Handler,
     private val worker: Executor,
     private val onDrop: (ClipData) -> Boolean,
+    private val onAppBarDrop: (ColorOSDockBar.DockItem, ClipData, Float, Float) -> Boolean,
 ) {
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val power = context.getSystemService(PowerManager::class.java)
@@ -63,6 +66,14 @@ internal class TransferDockIslandController(
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
     private var enabled = false
+    private var appBarEnabled = false
+    private var appBarLandscapeAllowed = false
+    private var appBarNativeDrag = false
+    private val appBar = TopIslandAppBarController(main, { canShowAppBar() }, {
+        revision++
+        for ((host, panel) in panels.toList()) bindPanel(host, panel.interactive)
+        render()
+    }, onAppBarDrop)
     private var incoming = false
     private var hovering = false
     private var saved = false
@@ -88,6 +99,27 @@ internal class TransferDockIslandController(
 
     private data class Panel(val interactive: Boolean, val revision: Int)
 
+    fun setAppBarEnabled(value: Boolean, landscapeAllowed: Boolean) {
+        if (appBarEnabled == value && appBarLandscapeAllowed == landscapeAllowed) return
+        appBarEnabled = value
+        appBarLandscapeAllowed = landscapeAllowed
+        if (!canShowAppBar()) {
+            appBar.finish("configuration changed")
+            appBarNativeDrag = false
+        }
+        render()
+    }
+
+    fun setAppBarItems(value: List<ColorOSDockBar.DockItem>) = appBar.setItems(value)
+    fun setAppBarEdgeMargin(value: Int) = appBar.setEdgeMargin(value)
+
+    /** ACTION_SHOW marks a new payload; delayed state-1 updates cannot revive a finished drag. */
+    fun prepareAppBarDrag() {
+        if (appBarEnabled && !appBar.active) appBar.prepare()
+    }
+
+    fun ownsAppBarDrag() = appBarNativeDrag
+
     fun setEnabled(value: Boolean) {
         if (enabled == value) return
         enabled = value
@@ -105,6 +137,12 @@ internal class TransferDockIslandController(
     }
 
     fun setIncoming(value: Boolean) {
+        if (appBarEnabled) {
+            main.removeCallbacks(endIncoming)
+            if (value && canShowAppBar() && outboundWindow == null && !TransferDockDragGuard.isDragging()) appBar.begin()
+            else if (!value) appBar.finish("drag ended")
+            return
+        }
         if (value && (!enabled || outboundWindow != null)) return
         main.removeCallbacks(endIncoming)
         if (incoming == value) return
@@ -118,12 +156,16 @@ internal class TransferDockIslandController(
     }
 
     fun finishIncomingSoon() {
-        if (!incoming) return
+        if (!incoming && !appBar.active) return
         main.removeCallbacks(endIncoming)
         main.postDelayed(endIncoming, 100)
     }
 
     fun hoverAt(x: Float, y: Float) {
+        if (appBarEnabled) {
+            appBar.location(x, y)
+            return
+        }
         if (!incoming || x < 0f || y < 0f || (x == 0f && y == 0f)) return
         fingerX = x
         fingerY = y
@@ -139,6 +181,7 @@ internal class TransferDockIslandController(
     }
 
     fun dropAt(x: Float, y: Float, clip: ClipData?): Boolean {
+        if (appBarEnabled || appBarNativeDrag) return false // Never save a top-app-bar drop to the dock.
         if (!incoming || !canShow() || clip == null || !TransferDockNativeIsland.hit(x, y)) return false
         if (!clip.description.hasMimeType(PORTAL_MIME)) return false
         val accepted = onDrop(clip)
@@ -154,6 +197,36 @@ internal class TransferDockIslandController(
         if (event.localState === outboundToken || outboundWindow?.get() === window) {
             if (event.action == DragEvent.ACTION_DRAG_ENDED) finishOutbound()
             return event.action == DragEvent.ACTION_DRAG_STARTED
+        }
+        if (appBarEnabled || appBarNativeDrag) {
+            val own = event.clipDescription?.hasMimeType(PORTAL_MIME) == true
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED -> {
+                    if (!canShowAppBar() || !own || TransferDockDragGuard.isDragging()) return false
+                    appBarNativeDrag = true
+                    Log.i(TAG, "Native island received portal drag START for the top app bar")
+                    // A native START is a new drag even if the previous one was cancelled.
+                    if (!appBar.active) appBar.prepare()
+                    appBar.begin()
+                    return true
+                }
+                DragEvent.ACTION_DRAG_LOCATION, DragEvent.ACTION_DROP -> {
+                    if (!appBarNativeDrag || !own || !canShowAppBar()) return false
+                    val origin = IntArray(2)
+                    window.getLocationOnScreen(origin)
+                    val x = origin[0] + event.x
+                    val y = origin[1] + event.y
+                    appBar.location(x, y, window)
+                    if (event.action == DragEvent.ACTION_DROP) return appBar.drop(x, y, event.clipData)
+                    return true
+                }
+                DragEvent.ACTION_DRAG_EXITED -> appBar.exited()
+                DragEvent.ACTION_DRAG_ENDED -> {
+                    appBarNativeDrag = false
+                    appBar.finish("native drag ended")
+                }
+            }
+            return false
         }
         if (!enabled || !canShow()) return false
         when (event.action) {
@@ -182,7 +255,10 @@ internal class TransferDockIslandController(
     }
 
     fun onScreenChanged() {
-        if (!canShow()) setIncoming(false)
+        if (!canShow()) {
+            appBar.finish("screen locked or off")
+            setIncoming(false)
+        }
         render()
     }
 
@@ -231,7 +307,7 @@ internal class TransferDockIslandController(
             touchTarget = null
             panelGesture = null
             panelDownTime = -1L
-            if (!mayStart || !enabled || !canShow()) return false
+            if (!mayStart || !enabled || appBar.active || !canShow()) return false
             val target = panelAt(window, event.x.toInt(), event.y.toInt()) ?: return false
             touchTarget = WeakReference(target)
             panelDownTime = event.downTime
@@ -309,7 +385,7 @@ internal class TransferDockIslandController(
     }
 
     fun isPanelGesture(window: View, event: MotionEvent): Boolean {
-        if (!enabled) return false
+        if (!enabled || appBar.active) return false
         if (panelDownTime == event.downTime) {
             return panelGesture?.owner != TransferDockPanelGesture.Owner.NATIVE
         }
@@ -333,6 +409,10 @@ internal class TransferDockIslandController(
     fun bindPanel(host: ViewGroup, interactive: Boolean) {
         if (panels[host] == Panel(interactive, revision)) return
         panels[host] = Panel(interactive, revision)
+        if (appBar.active) {
+            appBar.bind(host, interactive)
+            return
+        }
         host.removeAllViews()
         if (items.isEmpty()) {
             host.addView(label(host.context, "暂无内容", 14f).apply { gravity = Gravity.CENTER })
@@ -499,7 +579,7 @@ internal class TransferDockIslandController(
         items.firstOrNull()?.let { startDrag(view, it, false) } == true
 
     private fun startDrag(view: View, item: TransferDockItem, useCard: Boolean): Boolean {
-        if (!enabled || incoming || outboundWindow != null || !canShow() || !view.isAttachedToWindow) return false
+        if (!enabled || incoming || appBar.active || outboundWindow != null || !canShow() || !view.isAttachedToWindow) return false
         val clip = clipFor(item, forDrag = true) ?: return false
         val shadow = if (useCard) View.DragShadowBuilder(view) else summaryDragShadow(view, item)
         outboundWindow = WeakReference(view.rootView)
@@ -592,7 +672,14 @@ internal class TransferDockIslandController(
 
     private fun canShow() = power.isInteractive && !keyguard.isKeyguardLocked
 
+    private fun canShowAppBar() = appBarEnabled && canShow() &&
+        (appBarLandscapeAllowed || context.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE)
+
     private fun render() {
+        if (appBar.active && appBarEnabled && canShow()) {
+            nativeIsland.show("拖到此处选择应用", appBar = true)
+            return
+        }
         val text = if (!enabled || !canShow()) null else when {
             incoming && hovering -> "松手存入"
             incoming -> "拖拽到此处"

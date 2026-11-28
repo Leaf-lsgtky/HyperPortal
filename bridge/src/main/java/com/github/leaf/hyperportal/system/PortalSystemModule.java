@@ -833,7 +833,7 @@ public final class PortalSystemModule {
             }
             Object root = getField(wms, "mRoot");
 
-            sTiltAllowed = !isOverlayDragSource(sDragSourcePackage);
+            sTiltAllowed = !"top".equals(sTriggerPosition) && !isOverlayDragSource(sDragSourcePackage);
             Object task = resolveTargetTask(wms, root, windowArg);
             sTask = task;
             if (task != null) {
@@ -1050,7 +1050,7 @@ public final class PortalSystemModule {
     }
 
     private static Object onHandleMotion(XposedInterface.Chain chain) throws Throwable {
-        if (sDragActive && sTaskSurface != null) {
+        if (sDragActive && (sTaskSurface != null || "top".equals(sTriggerPosition))) {
             try {
                 float x = 0f;
                 float y = 0f;
@@ -1079,6 +1079,16 @@ public final class PortalSystemModule {
                     sDragStartX = x;
                 }
 
+                if ("top".equals(sTriggerPosition)) {
+                    // Auxiliary coordinates only: native-window DragEvents own island drops.
+                    // Horizontal motion must survive even at a fixed screen height.
+                    if (Math.hypot(x - sLastNotifiedX, y - sLastNotifiedY) > 12f) {
+                        sLastNotifiedX = x;
+                        sLastNotifiedY = y;
+                        notifyPortalState(1, x, y);
+                    }
+                    return chain.proceed();
+                }
                 boolean isRight = "right".equals(sTriggerPosition);
                 float enterFactor = sTriggerThreshold > 0f ? sTriggerThreshold : 0.76f;
                 float exitFactor = Math.max(0.40f, enterFactor - 0.06f);

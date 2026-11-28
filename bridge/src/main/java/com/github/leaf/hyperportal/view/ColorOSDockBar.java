@@ -82,6 +82,7 @@ public class ColorOSDockBar extends FrameLayout {
 
     private final float mDensity;
     private int mOrientation = ORIENTATION_HORIZONTAL;
+    private boolean mIslandCompact;
     private HorizontalScrollView mScrollView;
     private ScrollView mVerticalScrollView;
     private LinearLayout mRow;
@@ -108,6 +109,10 @@ public class ColorOSDockBar extends FrameLayout {
     private final Runnable mAutoScrollRunnable = new Runnable() {
         @Override
         public void run() {
+            if (mIslandCompact && (!isAttachedToWindow() || !isShown())) {
+                stopAutoScroll();
+                return;
+            }
             if (!mAutoScrollRunning || mScrollDirection == 0) {
                 mAutoScrollRunning = false;
                 return;
@@ -219,21 +224,49 @@ public class ColorOSDockBar extends FrameLayout {
         return mOrientation;
     }
 
+    /** Fits the 104dp native focus host; ordinary bottom/right geometry is untouched. */
+    public void setIslandCompact(boolean compact) {
+        if (mIslandCompact == compact) return;
+        stopAutoScroll();
+        mIslandCompact = compact;
+        removeAllViews();
+        initView();
+        setItems(new ArrayList<>(mItems));
+    }
+
+    private int horizontalHeight() { return mIslandCompact ? 104 : 153; }
+
+    /** Screen coordinates, including clipping by the native expanded card and its ancestors. */
+    private Rect visibleViewport() {
+        Rect bounds = new Rect();
+        if (!isAttachedToWindow() || !isShown() || getAlpha() <= 0f || !getGlobalVisibleRect(bounds)) return bounds;
+        int[] origin = new int[2];
+        getRootView().getLocationOnScreen(origin);
+        bounds.offset(origin[0], origin[1]);
+        return bounds;
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        stopAutoScroll();
+        super.onDetachedFromWindow();
+    }
+
     private void initView() {
         // Entire dock bar has transparent background (no card, no pill plate)
         setBackground(null);
-        setClipChildren(false);
+        setClipChildren(mIslandCompact);
         setClipToPadding(false);
 
         ViewGroup.LayoutParams existingLp = getLayoutParams();
         if (existingLp instanceof ViewGroup.MarginLayoutParams) {
             existingLp.width = mOrientation == ORIENTATION_VERTICAL ? dp(88) : ViewGroup.LayoutParams.MATCH_PARENT;
-            existingLp.height = mOrientation == ORIENTATION_VERTICAL ? ViewGroup.LayoutParams.MATCH_PARENT : dp(153);
+            existingLp.height = mOrientation == ORIENTATION_VERTICAL ? ViewGroup.LayoutParams.MATCH_PARENT : dp(horizontalHeight());
             setLayoutParams(existingLp);
         } else {
             setLayoutParams(new FrameLayout.LayoutParams(
                     mOrientation == ORIENTATION_VERTICAL ? dp(88) : FrameLayout.LayoutParams.MATCH_PARENT,
-                    mOrientation == ORIENTATION_VERTICAL ? FrameLayout.LayoutParams.MATCH_PARENT : dp(153)));
+                    mOrientation == ORIENTATION_VERTICAL ? FrameLayout.LayoutParams.MATCH_PARENT : dp(horizontalHeight())));
         }
 
         if (mOrientation == ORIENTATION_VERTICAL) {
@@ -310,11 +343,11 @@ public class ColorOSDockBar extends FrameLayout {
             mScrollView.setHorizontalScrollBarEnabled(false);
             mScrollView.setOverScrollMode(OVER_SCROLL_NEVER);
             mScrollView.setFillViewport(false); // CRITICAL: Do NOT force row to viewport width!
-            mScrollView.setClipChildren(false);
+            mScrollView.setClipChildren(mIslandCompact);
             mScrollView.setClipToPadding(false);
 
             FrameLayout.LayoutParams scrollParams = new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, dp(153), Gravity.BOTTOM);
+                    FrameLayout.LayoutParams.MATCH_PARENT, dp(horizontalHeight()), Gravity.BOTTOM);
             addView(mScrollView, scrollParams);
 
             mRow = new LinearLayout(getContext());
@@ -325,7 +358,7 @@ public class ColorOSDockBar extends FrameLayout {
             mRow.setClipToPadding(false);
 
             FrameLayout.LayoutParams rowParams = new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT, dp(153), Gravity.START | Gravity.BOTTOM);
+                    FrameLayout.LayoutParams.WRAP_CONTENT, dp(horizontalHeight()), Gravity.START | Gravity.BOTTOM);
             mScrollView.addView(mRow, rowParams);
             mVerticalScrollView = null;
         }
@@ -419,7 +452,7 @@ public class ColorOSDockBar extends FrameLayout {
         itemLayout.setPadding(dp(5), 0, dp(5), 0); // paddingStart=5dp, paddingEnd=5dp
 
         LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(138));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(mIslandCompact ? 83 : 138));
         itemLayout.setLayoutParams(itemParams);
 
         // Vertical column inside itemLayout to align icon and text from bottom up
@@ -441,7 +474,7 @@ public class ColorOSDockBar extends FrameLayout {
         iconView.setImageDrawable(resolveIcon(item));
 
         LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(44), dp(44));
-        iconParams.bottomMargin = dp(8);
+        iconParams.bottomMargin = dp(mIslandCompact ? 4 : 8);
         iconParams.gravity = Gravity.CENTER_HORIZONTAL;
         col.addView(iconView, iconParams);
 
@@ -468,6 +501,15 @@ public class ColorOSDockBar extends FrameLayout {
 
     private Drawable resolveIcon(DockItem item) {
         Drawable iconDrawable = item.icon;
+        if (mIslandCompact && iconDrawable != null) {
+            // Real and fake native panels coexist during expansion. Each ImageView
+            // needs its own drawable callback/bounds rather than sharing one instance.
+            if (iconDrawable.getConstantState() != null) {
+                iconDrawable = iconDrawable.getConstantState().newDrawable(getResources()).mutate();
+            } else if (iconDrawable instanceof BuiltInIconDrawable) {
+                iconDrawable = BuiltInIconDrawable.create(item.id);
+            }
+        }
         if (iconDrawable == null) {
             if (item.id != null) {
                 iconDrawable = BuiltInIconDrawable.create(item.id);
@@ -569,6 +611,14 @@ public class ColorOSDockBar extends FrameLayout {
         mLastRawX = rawX;
         mLastRawY = rawY;
 
+        if (mIslandCompact) {
+            Rect viewport = visibleViewport();
+            if (!DockViewport.contains(rawX, rawY, viewport.left, viewport.top, viewport.right, viewport.bottom)) {
+                resetMagnification(true);
+                return;
+            }
+        }
+
         // Measure finger coordinates directly in mRow's coordinate space!
         int[] rowScreenLoc = new int[2];
         mRow.getLocationOnScreen(rowScreenLoc);
@@ -603,6 +653,23 @@ public class ColorOSDockBar extends FrameLayout {
             if (rowTouchX < -dp(80) || rowTouchX > dp(120)) {
                 resetMagnification(true);
                 return;
+            }
+        } else if (mIslandCompact) {
+            Rect viewport = visibleViewport();
+            int direction = DockViewport.scrollDirection(rawX, rawY,
+                    viewport.left, viewport.top, viewport.right, viewport.bottom, zoomMargin);
+            if (mScrollView != null) {
+                int maxScroll = Math.max(0, mRow.getWidth() - mScrollView.getWidth());
+                if (direction < 0 && mScrollView.getScrollX() <= 0
+                        || direction > 0 && mScrollView.getScrollX() >= maxScroll) direction = 0;
+            }
+            if (direction != 0 && mScrollView != null && mRow.getWidth() > mScrollView.getWidth()) {
+                float margin = Math.min(zoomMargin, viewport.width() * 0.28f);
+                boolean fast = direction < 0 ? rawX < viewport.left + margin * 0.45f
+                        : rawX >= viewport.right - margin * 0.45f;
+                startAutoScroll(direction, fast);
+            } else {
+                stopAutoScroll();
             }
         } else {
             // 1. Edge Auto-Scroll Handling (covering screen left and right edges, including lower corners)
@@ -807,7 +874,7 @@ public class ColorOSDockBar extends FrameLayout {
                 // Upward lift translation (Lv5/k;->d):
                 float progress = Math.max(0.0f, Math.min(1.0f, (scale - 1.0f) / 0.23f));
                 float interpolated = sPathInterpolator.getInterpolation(progress);
-                float liftDp = 11.987f * interpolated * mExpansionProgress;
+                float liftDp = (mIslandCompact ? 5f : 11.987f) * interpolated * mExpansionProgress;
                 child.setTranslationY(-liftDp * mDensity);
                 child.setTranslationX(0f);
             }
@@ -886,6 +953,10 @@ public class ColorOSDockBar extends FrameLayout {
     @Nullable
     public DockItem findHitTarget(float rawX, float rawY) {
         if (mRow == null) return null;
+        if (mIslandCompact) {
+            Rect viewport = visibleViewport();
+            if (!DockViewport.contains(rawX, rawY, viewport.left, viewport.top, viewport.right, viewport.bottom)) return null;
+        }
 
         int[] rowScreenLoc = new int[2];
         mRow.getLocationOnScreen(rowScreenLoc);

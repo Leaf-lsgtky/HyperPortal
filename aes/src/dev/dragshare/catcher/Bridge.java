@@ -192,7 +192,7 @@ public final class Bridge {
         if (pos == null) {
             pos = intent.getStringExtra("trigger_position");
         }
-        boolean hasPosition = "right".equals(pos) || "bottom".equals(pos);
+        boolean hasPosition = "right".equals(pos) || "bottom".equals(pos) || "top".equals(pos);
         if (hasPosition) {
             if (!pos.equals(sTriggerPosition)) {
                 Log.i(TAG, "trigger position pushed: " + sTriggerPosition + " -> " + pos);
@@ -328,7 +328,7 @@ public final class Bridge {
         int thresholdPct = config.getInt("trigger_threshold", -1);
         if (thresholdPct >= 50 && thresholdPct <= 95) sTriggerThreshold = thresholdPct / 100.0f;
         String pos = config.getString("trigger_position");
-        if ("right".equals(pos) || "bottom".equals(pos)) sTriggerPosition = pos;
+        if ("right".equals(pos) || "bottom".equals(pos) || "top".equals(pos)) sTriggerPosition = pos;
         java.util.ArrayList<String> list = config.getStringArrayList("gesture_blacklist");
         if (list != null) sBlacklist = new java.util.HashSet<>(list);
         if (config.containsKey("drag_rules")) sRuleEngineEnabled = config.getBoolean("drag_rules", true);
@@ -8871,6 +8871,7 @@ public final class Bridge {
     }
 
     private static void updateSystemShadow(boolean square) {
+        if (square && "top".equals(sTriggerPosition)) return;
         View view = sActiveDragView;
         if (view == null || !view.isAttachedToWindow() || sActiveShadowSquare == square) {
             return;
@@ -9116,6 +9117,13 @@ public final class Bridge {
                             }
                             if (sDragStartX < 0f) {
                                 sDragStartX = sDownRawX > 0 ? sDownRawX : screenX;
+                            }
+                            if ("top".equals(sTriggerPosition)) {
+                                // The native island owns its own entry/expanded geometry.
+                                // Keep the original shadow and full drag lifecycle.
+                                updateSystemShadow(false);
+                                notifyPortalDragState(v.getContext(), 1, screenX, screenY);
+                                return true;
                             }
                             boolean isRight = "right".equals(sTriggerPosition);
                             float enterFactor = sTriggerThreshold > 0f ? sTriggerThreshold : 0.76f;

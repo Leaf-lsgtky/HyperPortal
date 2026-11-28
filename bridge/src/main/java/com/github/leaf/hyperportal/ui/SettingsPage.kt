@@ -255,23 +255,36 @@ fun SettingsPage(bottomPadding: Dp) {
                         HyperPortalPreferences.setEdgeScrollMargin(context, rounded)
                     },
                 )
-                val positionItems = listOf("下侧（底部）", "右侧（边缘）")
-                val selectedPositionIndex = if (triggerPosition == HyperPortalPreferences.POSITION_RIGHT) 1 else 0
+                val positionItems = listOf("下侧（底部）", "右侧（边缘）", "顶部（超级岛）")
+                val selectedPositionIndex = when (triggerPosition) {
+                    HyperPortalPreferences.POSITION_RIGHT -> 1
+                    HyperPortalPreferences.POSITION_TOP -> 2
+                    else -> 0
+                }
                 val isRight = triggerPosition == HyperPortalPreferences.POSITION_RIGHT
+                val isTop = triggerPosition == HyperPortalPreferences.POSITION_TOP
 
                 OverlayDropdownPreference(
                     title = "触发位置",
-                    summary = if (isRight) "手指拖至屏幕右侧边缘触发倾斜与应用列表" else "手指拖至屏幕底部触发倾斜与应用列表",
+                    summary = when {
+                        isTop -> "拖到超级岛并稍作停留展开应用条，停在两端可滚动；需要系统原生超级岛支持"
+                        isRight -> "手指拖至屏幕右侧边缘触发倾斜与应用列表"
+                        else -> "手指拖至屏幕底部触发倾斜与应用列表"
+                    },
                     items = positionItems,
                     selectedIndex = selectedPositionIndex,
                     enabled = masterSwitch,
                     onSelectedIndexChange = { index ->
-                        val newPos = if (index == 1) HyperPortalPreferences.POSITION_RIGHT else HyperPortalPreferences.POSITION_BOTTOM
+                        val newPos = when (index) {
+                            1 -> HyperPortalPreferences.POSITION_RIGHT
+                            2 -> HyperPortalPreferences.POSITION_TOP
+                            else -> HyperPortalPreferences.POSITION_BOTTOM
+                        }
                         triggerPosition = newPos
                         HyperPortalPreferences.setTriggerPosition(context, newPos)
                     },
                 )
-                SliderPreference(
+                if (!isTop) SliderPreference(
                     title = if (isRight) "右侧触发阈值" else "下侧触发阈值",
                     summary = if (isRight) {
                         "$triggerThreshold% 屏幕宽度 (手指拖至屏幕右侧 $triggerThreshold% 时触发倾斜与应用列表)"
