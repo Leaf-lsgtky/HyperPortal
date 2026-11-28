@@ -48,22 +48,25 @@ jobs:
             core.setOutput('number', String(pr.number));
             core.setOutput('head_sha', pr.head.sha);
             core.setOutput('base_sha', base.commit.sha);
-            core.setOutput('ref', `refs/pull/${pr.number}/merge`);
 
-      - name: Checkout PR merge
+      - name: Checkout PR head
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.pr.outputs.ref }}
-          fetch-depth: 2
+          ref: ${{ steps.pr.outputs.head_sha }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Check PR revision
+      # GitHub's refs/pull/*/merge can lag behind a push to the base branch.
+      # Merge the two pinned revisions ourselves instead of racing that ref.
+      - name: Merge current base into PR
         env:
           PR_HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           PR_BASE_SHA: ${{ steps.pr.outputs.base_sha }}
         run: |
-          test "$(git rev-parse HEAD^1)" = "$PR_BASE_SHA"
-          test "$(git rev-parse HEAD^2)" = "$PR_HEAD_SHA"
+          test "$(git rev-parse HEAD)" = "$PR_HEAD_SHA"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' merge --no-ff --no-edit "$PR_BASE_SHA"
+          git merge-base --is-ancestor "$PR_BASE_SHA" HEAD
+          git merge-base --is-ancestor "$PR_HEAD_SHA" HEAD
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -98,7 +101,7 @@ jobs:
         run: python3 -m unittest discover -s tests -v
 
       - name: Test app
-        run: ./gradlew :bridge:testReleaseUnitTest -Phyperportal.unsigned=true
+        run: ./gradlew :bridge:testDebugUnitTest -Phyperportal.unsigned=true
 
       - name: Build unsigned APKs without R8
         env:
@@ -148,6 +151,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pr-test-reports-${{ github.run_id }}-${{ github.run_attempt }}
-          path: bridge/build/reports/tests/testReleaseUnitTest/
+          path: bridge/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 7

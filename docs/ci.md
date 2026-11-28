@@ -11,7 +11,7 @@ To build an existing PR manually:
 gh workflow run pr-ci.yml -f pr_number=13
 ```
 
-The build runs the Python regression tests, the app's release unit tests, and
+The build runs the Python regression tests, the app's JVM unit tests, and
 `python3 tools/build.py all --unsigned`. R8 remains disabled for these test builds.
 The explicit `--unsigned` flag is only for CI intermediate APKs. Ordinary builds
 still require `.sign/` and never fall back to a debug key.
