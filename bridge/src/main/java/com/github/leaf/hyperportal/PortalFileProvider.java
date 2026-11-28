@@ -45,6 +45,7 @@ public class PortalFileProvider extends ContentProvider {
             HyperPortalPreferences.Config cfg = HyperPortalPreferences.INSTANCE.getConfig(ctx);
             Bundle bundle = new Bundle();
             bundle.putBoolean("master_switch", cfg.getMasterSwitch());
+            bundle.putBoolean(HyperPortalPreferences.KEY_DRAG_GLOW_ENABLED, cfg.getDragGlowEnabled());
             bundle.putBoolean("landscape_trigger", cfg.getLandscapeTrigger());
             bundle.putInt("edge_scroll_margin", cfg.getEdgeScrollMargin());
             bundle.putInt("long_press_duration", cfg.getLongPressDuration());

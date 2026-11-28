@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">HyperPortal</string>
+    <string name="drag_glow_title">拖拽光效</string>
+    <string name="drag_glow_summary_enabled">拖拽时显示底部或右侧光效，适用于侧边栏和超级岛中转站</string>
+    <string name="drag_glow_summary_disabled">光效已关闭，拖拽、应用条和中转站仍可使用</string>
     <string name="copy_tips">已复制所选文字</string>
     <string name="a_msg_no_words">没有可分词的文字</string>
     <string name="bigbang_overlay_title">文本分词</string>

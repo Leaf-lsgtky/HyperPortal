@@ -13,11 +13,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.github.leaf.hyperportal.R
 import com.github.leaf.hyperportal.bigbang.TextSegmenter
 import com.github.leaf.hyperportal.data.HyperPortalPreferences
 import com.github.leaf.hyperportal.ui.component.PortalPageScaffold
@@ -40,6 +42,9 @@ fun SettingsPage(bottomPadding: Dp) {
     val context = LocalContext.current
     var masterSwitch by remember {
         mutableStateOf(HyperPortalPreferences.getConfig(context).masterSwitch)
+    }
+    var dragGlowEnabled by remember {
+        mutableStateOf(HyperPortalPreferences.getConfig(context).dragGlowEnabled)
     }
     var transferDockIsland by remember {
         mutableStateOf(HyperPortalPreferences.getConfig(context).transferDockIsland)
@@ -82,6 +87,7 @@ fun SettingsPage(bottomPadding: Dp) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 val config = HyperPortalPreferences.getConfig(context)
                 masterSwitch = config.masterSwitch
+                dragGlowEnabled = config.dragGlowEnabled
                 transferDockIsland = config.transferDockIsland
                 landscapeTrigger = config.landscapeTrigger
                 edgeScrollMargin = config.edgeScrollMargin
@@ -123,6 +129,19 @@ fun SettingsPage(bottomPadding: Dp) {
                     onSelectedIndexChange = { index ->
                         transferDockIsland = index == 1
                         HyperPortalPreferences.setTransferDockIsland(context, transferDockIsland)
+                    },
+                )
+                SwitchPreference(
+                    title = stringResource(R.string.drag_glow_title),
+                    summary = stringResource(
+                        if (dragGlowEnabled) R.string.drag_glow_summary_enabled
+                        else R.string.drag_glow_summary_disabled,
+                    ),
+                    checked = dragGlowEnabled,
+                    enabled = masterSwitch,
+                    onCheckedChange = { checked ->
+                        dragGlowEnabled = checked
+                        HyperPortalPreferences.setDragGlowEnabled(context, checked)
                     },
                 )
                 ArrowPreference(

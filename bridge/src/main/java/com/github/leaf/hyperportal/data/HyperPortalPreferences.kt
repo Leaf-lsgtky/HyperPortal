@@ -13,6 +13,9 @@ object HyperPortalPreferences {
     const val KEY_MASTER_SWITCH = "master_switch"
     const val DEFAULT_MASTER_SWITCH = true
 
+    const val KEY_DRAG_GLOW_ENABLED = "drag_glow_enabled"
+    const val DEFAULT_DRAG_GLOW_ENABLED = true
+
     const val KEY_LANDSCAPE_TRIGGER = "landscape_trigger"
     const val DEFAULT_LANDSCAPE_TRIGGER = false
 
@@ -120,6 +123,7 @@ object HyperPortalPreferences {
 
     data class Config(
         val masterSwitch: Boolean,
+        val dragGlowEnabled: Boolean,
         val landscapeTrigger: Boolean,
         val edgeScrollMargin: Int,
         val longPressDuration: Int,
@@ -167,6 +171,7 @@ object HyperPortalPreferences {
         }
         return Config(
             masterSwitch = prefs.getBoolean(KEY_MASTER_SWITCH, DEFAULT_MASTER_SWITCH),
+            dragGlowEnabled = prefs.getBoolean(KEY_DRAG_GLOW_ENABLED, DEFAULT_DRAG_GLOW_ENABLED),
             landscapeTrigger = prefs.getBoolean(KEY_LANDSCAPE_TRIGGER, DEFAULT_LANDSCAPE_TRIGGER),
             edgeScrollMargin = prefs.getInt(KEY_EDGE_SCROLL_MARGIN, DEFAULT_EDGE_SCROLL_MARGIN),
             longPressDuration = prefs.getInt(KEY_LONG_PRESS_DURATION, DEFAULT_LONG_PRESS_DURATION),
@@ -202,6 +207,11 @@ object HyperPortalPreferences {
 
     fun setMasterSwitch(context: Context, enabled: Boolean) {
         getPrefs(context).edit { putBoolean(KEY_MASTER_SWITCH, enabled) }
+        notifyChanged(context)
+    }
+
+    fun setDragGlowEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit { putBoolean(KEY_DRAG_GLOW_ENABLED, enabled) }
         notifyChanged(context)
     }
 
@@ -401,6 +411,7 @@ object HyperPortalPreferences {
             val cfg = getConfig(context)
             val intent = Intent(ACTION_CONFIG_CHANGED)
             intent.putExtra(KEY_MASTER_SWITCH, cfg.masterSwitch)
+            intent.putExtra(KEY_DRAG_GLOW_ENABLED, cfg.dragGlowEnabled)
             intent.putExtra(KEY_LANDSCAPE_TRIGGER, cfg.landscapeTrigger)
             intent.putExtra(KEY_EDGE_SCROLL_MARGIN, cfg.edgeScrollMargin)
             intent.putExtra(KEY_LONG_PRESS_DURATION, cfg.longPressDuration)

@@ -92,6 +92,9 @@ import java.util.zip.ZipFile;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModuleInterface;
 
+import static com.github.leaf.hyperportal.data.HyperPortalPreferences.DEFAULT_DRAG_GLOW_ENABLED;
+import static com.github.leaf.hyperportal.data.HyperPortalPreferences.KEY_DRAG_GLOW_ENABLED;
+
 /**
  * SystemUI Injection Module for HyperPortal.
  *
@@ -696,6 +699,8 @@ public final class PortalSystemUiModule {
                     context.getSharedPreferences(CONFIG_CACHE_PREFS, Context.MODE_PRIVATE);
             bundle.putBoolean("config_ready", prefs.getBoolean("config_ready", false));
             bundle.putBoolean("master_switch", prefs.getBoolean("master_switch", true));
+            bundle.putBoolean(KEY_DRAG_GLOW_ENABLED,
+                    prefs.getBoolean(KEY_DRAG_GLOW_ENABLED, DEFAULT_DRAG_GLOW_ENABLED));
             bundle.putBoolean("transfer_dock_island", prefs.getBoolean("transfer_dock_island", false));
             bundle.putInt("trigger_threshold", prefs.getInt("trigger_threshold", 76));
             bundle.putString("trigger_position", prefs.getString("trigger_position", "bottom"));
@@ -806,6 +811,8 @@ public final class PortalSystemUiModule {
         private FrameLayout mContainer;
         private WindowManager.LayoutParams mParams;
         private GlowView mGlowView;
+        private boolean mDragGlowEnabled = DEFAULT_DRAG_GLOW_ENABLED;
+        private boolean mDragGlowConfigReceived;
         private ColorOSDockBar mDockBar;
         private final List<AppTarget> mTargets = new ArrayList<>();
         private boolean mShowing = false;
@@ -969,6 +976,10 @@ public final class PortalSystemUiModule {
                 if (bundle.containsKey("master_switch")) {
                     editor.putBoolean("master_switch", bundle.getBoolean("master_switch", true));
                 }
+                if (bundle.containsKey(KEY_DRAG_GLOW_ENABLED)) {
+                    editor.putBoolean(KEY_DRAG_GLOW_ENABLED,
+                            bundle.getBoolean(KEY_DRAG_GLOW_ENABLED, DEFAULT_DRAG_GLOW_ENABLED));
+                }
                 if (bundle.containsKey("transfer_dock_island")) {
                     editor.putBoolean("transfer_dock_island", bundle.getBoolean("transfer_dock_island"));
                 }
@@ -1067,6 +1078,10 @@ public final class PortalSystemUiModule {
             }
             mLandscapeAllowed = result.getBoolean("landscape_trigger", false);
             mMasterEnabled = result.getBoolean("master_switch", true);
+            // A live setting must win over an older, in-flight startup snapshot.
+            if (!mDragGlowConfigReceived) {
+                applyDragGlowEnabled(result.getBoolean(KEY_DRAG_GLOW_ENABLED, DEFAULT_DRAG_GLOW_ENABLED));
+            }
             applyTransferDockMode(mTransferDockModeReceived
                     ? mUseTransferDockIsland : result.getBoolean("transfer_dock_island", false));
             ArrayList<String> pinnedOrder = result.getStringArrayList("target_order");
@@ -1959,6 +1974,7 @@ public final class PortalSystemUiModule {
 
             // 1. ColorOS Aurora GlowView
             mGlowView = new GlowView(mContext);
+            mGlowView.setVisibility(View.GONE);
             FrameLayout.LayoutParams glowParams = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.BOTTOM);
             mContainer.addView(mGlowView, glowParams);
@@ -2011,7 +2027,7 @@ public final class PortalSystemUiModule {
                     if (mUseTransferDockIsland && mTransferDockIsland != null) {
                         mTransferDockIsland.hoverAt(rawX, rawY);
                     }
-                    if (mGlowView != null) {
+                    if (mDragGlowEnabled && mGlowView != null) {
                         mGlowView.setTouchPosition(rawX, rawY);
                     }
                     if (mShowing && mCurrentState == 2 && mDockBar != null
@@ -2341,6 +2357,14 @@ public final class PortalSystemUiModule {
             return mMasterEnabled;
         }
 
+        private void applyDragGlowEnabled(boolean enabled) {
+            mDragGlowEnabled = enabled;
+            if (!enabled && mGlowView != null) {
+                mGlowView.resetState();
+                mGlowView.setVisibility(View.GONE);
+            }
+        }
+
         /**
          * Applies the settings the app just broadcast, so the cached snapshot
          * is never stale for more than one broadcast. No provider call.
@@ -2365,6 +2389,11 @@ public final class PortalSystemUiModule {
             }
             if (intent.hasExtra("master_switch")) {
                 mMasterEnabled = intent.getBooleanExtra("master_switch", mMasterEnabled);
+            }
+            // Partial system_server snapshots omit this SystemUI-only setting.
+            if (intent.hasExtra(KEY_DRAG_GLOW_ENABLED)) {
+                mDragGlowConfigReceived = true;
+                applyDragGlowEnabled(intent.getBooleanExtra(KEY_DRAG_GLOW_ENABLED, DEFAULT_DRAG_GLOW_ENABLED));
             }
             if (!intent.hasExtra("from_system_server") || mTransferDockIsland != null) {
                 if (intent.hasExtra("transfer_dock_island")) mTransferDockModeReceived = true;
@@ -2624,13 +2653,9 @@ public final class PortalSystemUiModule {
                 float enterFactor = mTriggerThreshold > 0f ? mTriggerThreshold : 0.76f;
                 float glowSpan = Math.max(0.2f, enterFactor - 0.15f);
                 float progress = Math.max(0f, Math.min(1.0f, (coord - screenDim * 0.15f) / (screenDim * glowSpan)));
-                if (mGlowView != null) {
-                    if (mUseTransferDockIsland) {
-                        mGlowView.setVisibility(View.GONE);
-                    } else {
-                        mGlowView.setPhase1Progress(progress, isRight, y);
-                        mGlowView.setVisibility(View.VISIBLE);
-                    }
+                if (mDragGlowEnabled && mGlowView != null) {
+                    mGlowView.setPhase1Progress(progress, isRight, y);
+                    mGlowView.setVisibility(View.VISIBLE);
                 }
                 // State 1 also carries continuous position updates from AES
                 // and WMS. Start the exit once, rather than repeatedly cancelling
@@ -2663,13 +2688,9 @@ public final class PortalSystemUiModule {
                 // Phase 2: Crossed threshold -> Expand shelf & enable touch
                 showOverlay();
                 setTouchable(true);
-                if (mGlowView != null) {
-                    if (mUseTransferDockIsland) {
-                        mGlowView.setVisibility(View.GONE);
-                    } else {
-                        mGlowView.setPhase2(isRight, y);
-                        mGlowView.setVisibility(View.VISIBLE);
-                    }
+                if (mDragGlowEnabled && mGlowView != null) {
+                    mGlowView.setPhase2(isRight, y);
+                    mGlowView.setVisibility(View.VISIBLE);
                 }
                 if (mDockBar != null && (previousState != 2
                         || mDockBar.getVisibility() != View.VISIBLE)) {
