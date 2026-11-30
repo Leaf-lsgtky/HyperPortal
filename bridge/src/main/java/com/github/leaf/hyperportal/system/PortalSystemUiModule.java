@@ -75,6 +75,8 @@ import com.github.leaf.hyperportal.transferdock.TransferDockItem;
 import com.github.leaf.hyperportal.transferdock.TransferDockManager;
 import com.github.leaf.hyperportal.transferdock.TransferDockNativeIsland;
 import com.github.leaf.hyperportal.util.QrCodeScanner;
+import com.github.leaf.hyperportal.util.BoundedBitmapDecoder;
+import com.github.leaf.hyperportal.transferdock.TransferDockIo;
 import com.github.leaf.hyperportal.view.ColorOSDockBar;
 
 import java.io.File;
@@ -165,7 +167,18 @@ public final class PortalSystemUiModule {
     private static volatile XposedInterface sXposed;
     private static volatile Context sSysUiContext;
     private static volatile SystemUiOverlay sOverlay;
-    private static final Handler sHandler = new Handler(Looper.getMainLooper());
+    private static volatile boolean sDisposed;
+    private static final Handler sHandler = new Handler(Looper.getMainLooper()) {
+        @Override
+        public boolean sendMessageAtTime(android.os.Message message, long time) {
+            return !sDisposed && super.sendMessageAtTime(message, time);
+        }
+
+        @Override
+        public void dispatchMessage(android.os.Message message) {
+            if (!sDisposed) super.dispatchMessage(message);
+        }
+    };
     /**
      * Everything that touches the module's ContentProvider, PackageManager or
      * icon decoding runs here. SystemUI's main thread must stay responsive
@@ -177,6 +190,47 @@ public final class PortalSystemUiModule {
         thread.setDaemon(true);
         return thread;
     });
+
+    private static boolean executeBackground(Runnable task) {
+        if (sDisposed) return false;
+        try {
+            sBgExecutor.execute(() -> {
+                if (!sDisposed) task.run();
+            });
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            return false;
+        }
+    }
+
+    private static ExecutorService previewExecutor(String name) {
+        // A frozen provider or slow download must not retain every drag's bitmap.
+        return new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
+                java.util.concurrent.TimeUnit.MILLISECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(1), runnable -> {
+                    Thread thread = new Thread(runnable, name);
+                    thread.setDaemon(true);
+                    return thread;
+                }, new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
+    }
+
+    /** Called in the retiring classloader, before LSPosed installs the new hooks. */
+    public static void dispose() {
+        sDisposed = true;
+        sBgExecutor.shutdownNow();
+        TransferDockIo.shutdown();
+        Runnable cleanup = () -> {
+            sHandler.removeCallbacksAndMessages(null);
+            SystemUiOverlay overlay = sOverlay;
+            sOverlay = null;
+            if (overlay != null) overlay.dispose();
+            TransferDockNativeIsland.dispose();
+            sSysUiContext = null;
+            sXposed = null;
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) cleanup.run();
+        else new Handler(Looper.getMainLooper()).postAtFrontOfQueue(cleanup);
+    }
 
     public static void initSystemUi(XposedInterface xposed, XposedModuleInterface.PackageLoadedParam param) {
         sXposed = xposed;
@@ -771,7 +825,7 @@ public final class PortalSystemUiModule {
     }
 
     private static void initOverlay(Context context) {
-        if (context == null || sOverlay != null) {
+        if (sDisposed || context == null || sOverlay != null) {
             return;
         }
         synchronized (PortalSystemUiModule.class) {
@@ -781,20 +835,23 @@ public final class PortalSystemUiModule {
             try {
                 long started = SystemClock.uptimeMillis();
                 SystemUiOverlay overlay = new SystemUiOverlay(context);
+                sOverlay = overlay;
                 // Register first: from here on every drag is handled, even
                 // while the rest of the warm-up is still running.
                 overlay.registerReceivers();
-                sOverlay = overlay;
                 Log.i(TAG, "drag receiver registered in "
                         + (SystemClock.uptimeMillis() - started) + "ms ("
                         + msSinceProcessStart() + "ms after process start)");
                 overlay.warmUp();
             } catch (Throwable t) {
+                SystemUiOverlay failed = sOverlay;
+                sOverlay = null;
+                if (failed != null) failed.dispose();
                 Log.e(TAG, "Failed to instantiate SystemUiOverlay", t);
                 return;
             }
         }
-        sBgExecutor.execute(() -> {
+        executeBackground(() -> {
             ensureProviderHooksForContext(context);
             // The home page reads __status__ (and the AES handshake log) from
             // SystemUI's FileProvider. Grant this once at startup: the earlier
@@ -837,9 +894,9 @@ public final class PortalSystemUiModule {
         private int mEdgeScrollMargin = 86;
         private boolean mPositionConfigReceived;
 
-        private final ExecutorService mQrExecutor = Executors.newSingleThreadExecutor();
-        private final ExecutorService mImageExecutor = Executors.newSingleThreadExecutor();
-        private int mQrSessionId = 0;
+        private final ExecutorService mQrExecutor = previewExecutor("hyperportal-qr");
+        private final ExecutorService mImageExecutor = previewExecutor("hyperportal-image");
+        private volatile int mQrSessionId = 0;
         private String mDetectedQrContent = null;
         private TransferDockController mTransferDockController;
         private TransferDockIslandController mTransferDockIsland;
@@ -869,6 +926,10 @@ public final class PortalSystemUiModule {
         private boolean mFirstDragLogged = false;
         private int mCurrentState = 0;
         private boolean mOwnPortalDrag = false;
+        private BroadcastReceiver mReceiver;
+        private BroadcastReceiver mRestartReceiver;
+        private final java.util.concurrent.atomic.AtomicBoolean mOcrPending = new java.util.concurrent.atomic.AtomicBoolean();
+        private AicrOcrClient.Request mOcrRequest;
 
         public SystemUiOverlay(Context context) {
             // Deliberately trivial. initOverlay() registers the drag-state
@@ -889,6 +950,8 @@ public final class PortalSystemUiModule {
 
         /** Starts the background warm-up; called once, right after registration. */
         void warmUp() {
+            // Publish the in-memory dock snapshot before config can create a sidebar.
+            executeBackground(() -> TransferDockManager.getInstance(mContext).initialize());
             // The overlay window has to exist before a drag starts: a window
             // added mid-drag never receives ACTION_DRAG_STARTED, so its drop
             // targets would be dead for that drag. Building the views is cheap
@@ -896,6 +959,39 @@ public final class PortalSystemUiModule {
             sHandler.post(this::ensureViews);
             refreshConfigAsync();
             requestTargetsAsync();
+        }
+
+        void dispose() {
+            if (mReceiver != null) {
+                try { mContext.unregisterReceiver(mReceiver); } catch (RuntimeException ignored) { }
+                mReceiver = null;
+            }
+            if (mRestartReceiver != null) {
+                try { mContext.unregisterReceiver(mRestartReceiver); } catch (RuntimeException ignored) { }
+                mRestartReceiver = null;
+            }
+            mQrSessionId++;
+            mPayloadRevision++;
+            mPayloadAvailable = false;
+            mQrExecutor.shutdownNow();
+            mImageExecutor.shutdownNow();
+            if (mOcrRequest != null) mOcrRequest.cancel();
+            if (mTransferDockController != null) mTransferDockController.dispose();
+            if (mTransferDockIsland != null) mTransferDockIsland.dispose();
+            if (mGlowView != null) mGlowView.resetState();
+            if (mDockBar != null) mDockBar.resetMagnification(false);
+            if (mContainer != null) {
+                mContainer.setOnDragListener(null);
+                mContainer.animate().cancel();
+                if (mContainer.isAttachedToWindow()) {
+                    try { mWindowManager.removeViewImmediate(mContainer); } catch (RuntimeException ignored) { }
+                }
+                mContainer.removeAllViews();
+            }
+            mTargets.clear();
+            mBitmap = null;
+            mText = null;
+            mImageUri = null;
         }
 
         /**
@@ -929,7 +1025,7 @@ public final class PortalSystemUiModule {
                 return;
             }
             mConfigRefreshing = true;
-            sBgExecutor.execute(() -> {
+            executeBackground(() -> {
                 long started = SystemClock.uptimeMillis();
                 Bundle result = loadCachedConfig();
                 if (result == null) {
@@ -1117,7 +1213,7 @@ public final class PortalSystemUiModule {
             final String mime = mImageMime;
             final boolean isImage = (mBitmap != null || mImageUri != null);
             final int payloadRevision = mPayloadRevision;
-            sBgExecutor.execute(() -> {
+            executeBackground(() -> {
                 long started = SystemClock.uptimeMillis();
                 List<AppTarget> built = null;
                 try {
@@ -1218,7 +1314,7 @@ public final class PortalSystemUiModule {
                 }
                 if (entry.kind == ShareTargetEntry.KIND_SAVE) {
                     if (payload.gallerySaved.compareAndSet(false, true)) {
-                        sBgExecutor.execute(() ->
+                        executeBackground(() ->
                                 saveImageToGallery(ctx, text, imageMime, imageFileName, bmp, uri));
                     }
                     return;
@@ -1446,62 +1542,87 @@ public final class PortalSystemUiModule {
         }
 
         private void openImageTextSegmentation(Context ctx, Bitmap bitmap, Uri uri, float x, float y) {
-            // The bitmap extra is only a 360px drag preview. OCR needs the
-            // full-resolution staged image, so try the URI first and use the
-            // preview only when no URI arrived. Decode/scale on a worker; a
-            // 4K image decoded on SystemUI's main thread can ANR the device.
-            sBgExecutor.execute(() -> {
-                Bitmap source = null;
-                if (uri != null) {
-                    try (InputStream input = ctx.getContentResolver().openInputStream(uri)) {
-                        source = BitmapFactory.decodeStream(input);
-                    } catch (Throwable t) {
-                        Log.w(TAG, "decode OCR image failed uri=" + uri, t);
+            // Reserve before decoding, not after allocating several full-resolution images.
+            if (!mOcrPending.compareAndSet(false, true)) {
+                toastAsync("正在识别上一张图片，请稍后重试");
+                return;
+            }
+            boolean queued = executeBackground(() -> {
+                Bitmap owned = null;
+                boolean handedOff = false;
+                try {
+                    Bitmap source = null;
+                    if (uri != null) {
+                        try {
+                            source = BoundedBitmapDecoder.decode(ctx, uri, 4096, 4L * 1024 * 1024);
+                            owned = source;
+                        } catch (Exception ignored) { }
+                    }
+                    if (source == null) source = bitmap;
+                    if (source == null || source.isRecycled()) {
+                        toastAsync("无法读取图片");
+                        return;
+                    }
+                    Bitmap scaled = scaleForOcr(source);
+                    if (scaled != source) {
+                        if (owned != null) owned.recycle();
+                        owned = scaled;
+                    }
+                    final Bitmap ocrSource = scaled;
+                    final Bitmap releaseAfterOcr = owned;
+                    // This one-shot handoff must still release its owned bitmap if
+                    // the runtime is disposed before the main queue reaches it.
+                    handedOff = new Handler(Looper.getMainLooper()).post(() -> {
+                        if (sDisposed) {
+                            if (releaseAfterOcr != null) releaseAfterOcr.recycle();
+                            mOcrPending.set(false);
+                            return;
+                        }
+                        try {
+                            toast("正在识别图片文字…");
+                            mOcrRequest = AicrOcrClient.recognize(ctx, ocrSource, (text, error) -> {
+                                try {
+                                    if (sDisposed) return;
+                                    if (error != null) {
+                                        String message = error.getMessage();
+                                        toast(TextUtils.isEmpty(message) ? "图片文字识别失败" : message);
+                                    } else if (TextUtils.isEmpty(text)) {
+                                        toast("图片中没有识别到文字");
+                                    } else {
+                                        openTextSegmentation(ctx, text, x, y);
+                                    }
+                                } finally {
+                                    if (releaseAfterOcr != null) releaseAfterOcr.recycle();
+                                    mOcrRequest = null;
+                                    mOcrPending.set(false);
+                                }
+                            });
+                        } catch (Throwable failure) {
+                            if (releaseAfterOcr != null) releaseAfterOcr.recycle();
+                            mOcrPending.set(false);
+                            toastAsync("图片文字识别失败");
+                        }
+                    });
+                } catch (Throwable failure) {
+                    toastAsync("无法读取图片");
+                } finally {
+                    if (!handedOff) {
+                        if (owned != null) owned.recycle();
+                        mOcrPending.set(false);
                     }
                 }
-                if (source == null) {
-                    source = bitmap;
-                }
-                if (source == null || source.isRecycled()) {
-                    toastAsync("无法读取图片");
-                    return;
-                }
-                Bitmap scaled = scaleForOcr(source);
-                if (scaled != source && source != bitmap) {
-                    source.recycle();
-                }
-                final Bitmap ocrSource = scaled;
-                sHandler.post(() -> {
-                    toast("正在识别图片文字…");
-                    AicrOcrClient.recognize(ctx, ocrSource, (text, error) -> {
-                        if (error != null) {
-                            Log.w(TAG, "image OCR failed", error);
-                            String message = error.getMessage();
-                            toast(TextUtils.isEmpty(message) ? "图片文字识别失败" : message);
-                            return;
-                        }
-                        if (TextUtils.isEmpty(text)) {
-                            toast("图片中没有识别到文字");
-                            return;
-                        }
-                        openTextSegmentation(ctx, text, x, y);
-                    });
-                });
             });
+            if (!queued) mOcrPending.set(false);
         }
 
         private Bitmap scaleForOcr(Bitmap source) {
             int width = source.getWidth();
             int height = source.getHeight();
-            int max = Math.max(width, height);
-            if (max <= 4096) {
-                return source;
-            }
-            float scale = 4096f / max;
-            Bitmap scaled = Bitmap.createScaledBitmap(source,
-                    Math.max(1, Math.round(width * scale)),
-                    Math.max(1, Math.round(height * scale)), true);
-            return scaled != null ? scaled : source;
+            double scale = Math.min(1d, Math.min(4096d / Math.max(width, height),
+                    Math.sqrt((4d * 1024 * 1024) / ((double) width * height))));
+            if (scale >= 1d) return source;
+            return Bitmap.createScaledBitmap(source,
+                    Math.max(1, (int) (width * scale)), Math.max(1, (int) (height * scale)), true);
         }
 
         private void copyImageToClipboard(Context ctx, Bitmap bmp, Uri uri, String imageMime) {
@@ -1528,7 +1649,7 @@ public final class PortalSystemUiModule {
         private TransferDockIslandController transferDockIsland() {
             if (mTransferDockIsland == null) {
                 mTransferDockIsland = new TransferDockIslandController(
-                        mContext, sHandler, sBgExecutor, this::onTransferDockIslandDrop,
+                        mContext, sHandler, PortalSystemUiModule::executeBackground, this::onTransferDockIslandDrop,
                         (item, clip, x, y) -> onIslandAppBarDrop(item, clip, x, y));
             }
             return mTransferDockIsland;
@@ -1573,8 +1694,12 @@ public final class PortalSystemUiModule {
         }
 
         private boolean onIslandAppBarDrop(ColorOSDockBar.DockItem item, ClipData clip, float x, float y) {
-            if (!"top".equals(mTriggerPosition) || !isMasterEnabled() || !mPayloadAvailable
-                    || !(item.tag instanceof AppTarget) || clip == null || clip.getItemCount() == 0
+            if (!"top".equals(mTriggerPosition) || !(item.tag instanceof AppTarget)) return false;
+            return dispatchPortalDrop((AppTarget) item.tag, clip, x, y);
+        }
+
+        private boolean dispatchPortalDrop(AppTarget target, ClipData clip, float x, float y) {
+            if (!isMasterEnabled() || !mPayloadAvailable || clip == null || clip.getItemCount() == 0
                     || !clip.getDescription().hasMimeType(PORTAL_DRAG_MIME)) return false;
             // The actual global-drag ClipData is authoritative, not an older ACTION_SHOW.
             ClipData.Item source = clip.getItemAt(0);
@@ -1591,28 +1716,22 @@ public final class PortalSystemUiModule {
                 if (mDragSourceUri == null && mImageUri != null) uri = mImageUri;
             } else if (!TextUtils.equals(text, mText)) return false;
             if (uri == null && mBitmap == null && TextUtils.isEmpty(text)) return false;
-            final AppTarget target = (AppTarget) item.tag;
             final String mime = !TextUtils.isEmpty(mImageMime) ? mImageMime : clip.getDescription().getMimeType(0);
             final DropPayload payload = new DropPayload(text, mBitmap, uri, mime, mImageFileName,
                     x, y, mGallerySavedThisDrag);
-            try {
-                // Disk/provider/PM work and icon queries never run on the native input thread.
-                // Acceptance means a valid target's action was queued; downstream app/save
-                // failures are reported asynchronously, as with the existing dock actions.
-                sBgExecutor.execute(() -> {
-                    try {
-                        target.action.onDrop(mContext, payload);
-                        recordTargetUse(target.key);
-                    } catch (Throwable error) {
-                        Log.w(TAG, "island target action failed: " + target.key, error);
-                        toastAsync("无法发送至 " + target.name);
-                    }
-                });
-                return true;
-            } catch (RuntimeException error) {
-                Log.w(TAG, "island target dispatch unavailable", error);
-                return false;
-            }
+            return dispatchTarget(target, payload);
+        }
+
+        private boolean dispatchTarget(AppTarget target, DropPayload payload) {
+            return executeBackground(() -> {
+                try {
+                    target.action.onDrop(mContext, payload);
+                    recordTargetUse(target.key);
+                } catch (Throwable error) {
+                    Log.w(TAG, "drop action failed", error);
+                    toastAsync("无法执行 " + target.name);
+                }
+            });
         }
 
         private boolean isIncomingPayloadUri(Uri uri) {
@@ -1659,7 +1778,7 @@ public final class PortalSystemUiModule {
                                         String mime, String fileName) {
             // Copying the original bytes and generating the thumbnail is disk
             // I/O; never do it on SystemUI's input-dispatch thread.
-            sBgExecutor.execute(() -> {
+            executeBackground(() -> {
                 try {
                     TransferDockManager mgr = TransferDockManager.getInstance(ctx);
                     TransferDockItem item = null;
@@ -1809,9 +1928,10 @@ public final class PortalSystemUiModule {
             final int payloadRevision = mPayloadRevision;
             mImageExecutor.execute(() -> {
                 File file = null;
+                java.net.HttpURLConnection conn = null;
                 try {
                     java.net.URL parsed = new java.net.URL(sourceUrl);
-                    java.net.HttpURLConnection conn =
+                    conn =
                             (java.net.HttpURLConnection) parsed.openConnection();
                     conn.setConnectTimeout(8000);
                     conn.setReadTimeout(15000);
@@ -1840,6 +1960,9 @@ public final class PortalSystemUiModule {
                         byte[] buffer = new byte[65536];
                         int count;
                         while ((count = in.read(buffer)) > 0) {
+                            if (sDisposed || Thread.currentThread().isInterrupted()) {
+                                throw new java.io.InterruptedIOException("Portal runtime retired");
+                            }
                             total += count;
                             if (total > 64L * 1024 * 1024) {
                                 throw new java.io.IOException("image too large");
@@ -1878,6 +2001,10 @@ public final class PortalSystemUiModule {
                     if (file != null) {
                         //noinspection ResultOfMethodCallIgnored
                         file.delete();
+                    }
+                } finally {
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (RuntimeException ignored) { }
                     }
                 }
             });
@@ -2130,22 +2257,18 @@ public final class PortalSystemUiModule {
                         handleDragStateChanged(0, 0f);
                         return true;
                     }
-                    ColorOSDockBar.DockItem hit = mDockBar != null ? mDockBar.findHitTarget(rawX, rawY) : null;
+                    ColorOSDockBar.DockItem hit = mShowing && mCurrentState == 2 && mDockBar != null
+                            && mDockBar.isShown() && mDockBar.isEnabled()
+                            ? mDockBar.findHitTarget(rawX, rawY) : null;
                     Log.i(TAG, "ACTION_DROP hit=" + (hit == null ? "null" : hit.label)
                             + " text=" + (mText == null ? "null" : mText.length())
                             + " bmp=" + (mBitmap == null ? "null" : mBitmap.getWidth() + "x" + mBitmap.getHeight())
                             + " uri=" + mImageUri + " mime=" + mImageMime);
                     if (hit != null && hit.tag instanceof AppTarget) {
                         AppTarget target = (AppTarget) hit.tag;
-                        try {
-                            recordTargetUse(target.key);
-                            target.action.onDrop(mContext, new DropPayload(mText, mBitmap, mImageUri,
-                                    mImageMime, mImageFileName, rawX, rawY, mGallerySavedThisDrag));
-                        } catch (Throwable t) {
-                            Log.w(TAG, "drop action failed", t);
-                        }
+                        boolean queued = dispatchPortalDrop(target, event.getClipData(), rawX, rawY);
                         handleDragStateChanged(0, 0f);
-                        return true; // Drop consumed!
+                        return queued;
                     }
                     // CRITICAL INVARIANT: Dropped outside targets -> return false!
                     // Instructs WMS to play the cancel fly-back animation!
@@ -2275,7 +2398,7 @@ public final class PortalSystemUiModule {
             // Target affinity is runtime state owned by SystemUI. Increment
             // the cached counter locally instead of waking HyperPortal just
             // to write one integer into its preferences.
-            sBgExecutor.execute(() -> {
+            executeBackground(() -> {
                 synchronized (SystemUiOverlay.this) {
                     try {
                         android.content.SharedPreferences prefs =
@@ -2336,38 +2459,27 @@ public final class PortalSystemUiModule {
             filter.addAction(Intent.ACTION_USER_PRESENT);
             filter.addAction(Intent.ACTION_USER_UNLOCKED);
             filter.addAction(Intent.ACTION_BOOT_COMPLETED);
-            if (Build.VERSION.SDK_INT >= 33) {
-                mContext.registerReceiver(new BroadcastReceiver() {
-                    @Override
-                    public void onReceive(Context context, Intent intent) {
-                        try {
-                            int senderUid = getSentFromUid();
-                            handleIntent(intent, senderUid);
-                        } catch (Throwable t) {
-                            Log.e(TAG, "handleIntent failed in SystemUI", t);
-                        }
+            mReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (sDisposed) return;
+                    try {
+                        handleIntent(intent, getSentFromUid());
+                    } catch (Throwable t) {
+                        Log.e(TAG, "handleIntent failed in SystemUI", t);
                     }
-                }, filter, Context.RECEIVER_EXPORTED);
-            } else {
-                mContext.registerReceiver(new BroadcastReceiver() {
-                    @Override
-                    public void onReceive(Context context, Intent intent) {
-                        try {
-                            handleIntent(intent, -1);
-                        } catch (Throwable t) {
-                            Log.e(TAG, "handleIntent failed in SystemUI", t);
-                        }
-                    }
-                }, filter);
-            }
+                }
+            };
+            mContext.registerReceiver(mReceiver, filter, Context.RECEIVER_EXPORTED);
             // Home-page restart button. Only the HyperPortal app (or the
             // system) may ask SystemUI to recycle itself; the actual kill is
             // posted so the broadcast returns before the process dies.
             IntentFilter restartFilter = new IntentFilter(
                     com.github.leaf.hyperportal.PortalShareContract.ACTION_RESTART_SYSTEMUI);
-            BroadcastReceiver restartReceiver = new BroadcastReceiver() {
+            mRestartReceiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
+                    if (sDisposed) return;
                     int uid = getSentFromUid();
                     if (!isTrustedStatusCaller(context, uid)) {
                         Log.w(TAG, "ignoring untrusted SystemUI restart request uid=" + uid);
@@ -2384,9 +2496,9 @@ public final class PortalSystemUiModule {
                 }
             };
             if (Build.VERSION.SDK_INT >= 33) {
-                mContext.registerReceiver(restartReceiver, restartFilter, Context.RECEIVER_EXPORTED);
+                mContext.registerReceiver(mRestartReceiver, restartFilter, Context.RECEIVER_EXPORTED);
             } else {
-                mContext.registerReceiver(restartReceiver, restartFilter);
+                mContext.registerReceiver(mRestartReceiver, restartFilter);
             }
         }
 
@@ -2469,7 +2581,7 @@ public final class PortalSystemUiModule {
                 // SharedPreferences may hit disk on first load; keep it off
                 // the broadcast/input thread.
                 final Bundle cacheSnapshot = new Bundle(extras);
-                sBgExecutor.execute(() -> saveCachedConfig(cacheSnapshot));
+                executeBackground(() -> saveCachedConfig(cacheSnapshot));
             }
             if (intent.hasExtra("master_switch")) {
                 mMasterEnabled = intent.getBooleanExtra("master_switch", mMasterEnabled);
@@ -2506,7 +2618,7 @@ public final class PortalSystemUiModule {
             if (mDockBar != null && intent.hasExtra("edge_scroll_margin")) {
                 mDockBar.setEdgeScrollMarginDp(intent.getIntExtra("edge_scroll_margin", 86));
             }
-            if (!intent.hasExtra("from_system_server") || hasCachedConfig(mContext)) {
+            if (!intent.hasExtra("from_system_server") || mConfigLoaded) {
                 mConfigLoaded = true;
                 mConfigFetchedAt = SystemClock.uptimeMillis();
             }
@@ -2536,11 +2648,12 @@ public final class PortalSystemUiModule {
                 // This receiver is exported. Only grant the prefix to the
                 // package that actually sent the request; otherwise any app
                 // could hand read/write to an arbitrary package name.
-                if (!isSamePackageUid(senderUid, pkg)) {
-                    Log.w(TAG, "rejecting grant request uid=" + senderUid + " pkg=" + pkg);
-                    return;
-                }
-                grantIncomingPrefixToPackage(mContext, pkg);
+                final String requestedPackage = pkg;
+                executeBackground(() -> {
+                    if (isSamePackageUid(senderUid, requestedPackage)) {
+                        grantIncomingPrefixToPackage(mContext, requestedPackage);
+                    }
+                });
                 return;
             }
             if ("com.github.leaf.hyperportal.ACTION_CONFIG_CHANGED".equals(action)
@@ -2587,7 +2700,9 @@ public final class PortalSystemUiModule {
             if (ACTION_SHOW.equals(action)) {
                 String sourcePkg = intent.getStringExtra("source_package");
                 if (!TextUtils.isEmpty(sourcePkg)) {
-                    grantIncomingPrefixToPackage(mContext, sourcePkg);
+                    executeBackground(() -> {
+                        if (isSamePackageUid(senderUid, sourcePkg)) grantIncomingPrefixToPackage(mContext, sourcePkg);
+                    });
                 }
                 mGallerySavedThisDrag = new java.util.concurrent.atomic.AtomicBoolean();
                 mPayloadRevision++;
@@ -2877,6 +2992,7 @@ public final class PortalSystemUiModule {
             final Bitmap bmpToScan = mBitmap;
             final Uri uriToScan = mImageUri;
             mQrExecutor.execute(() -> {
+                if (sDisposed || currentSession != mQrSessionId) return;
                 try {
                     // TargetConfig.fromProvider() is a blocking provider call:
                     // keep it off SystemUI's main thread.

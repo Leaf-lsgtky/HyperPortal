@@ -36,7 +36,17 @@ public class TransferDockController {
 
     private final Context mContext;
     private final WindowManager mWindowManager;
-    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private volatile boolean mDisposed;
+    private final Handler mMainHandler = new Handler(Looper.getMainLooper()) {
+        @Override
+        public void dispatchMessage(android.os.Message message) {
+            if (!mDisposed) super.dispatchMessage(message);
+        }
+        @Override
+        public boolean sendMessageAtTime(android.os.Message message, long time) {
+            return !mDisposed && super.sendMessageAtTime(message, time);
+        }
+    };
 
     private TransferDockCapsuleView mCapsuleView;
     private WindowManager.LayoutParams mCapsuleParams;
@@ -70,6 +80,7 @@ public class TransferDockController {
     }
 
     public void setSidebarEnabled(boolean enabled) {
+        if (mDisposed) return;
         mSidebarEnabled = enabled;
         if (enabled) {
             showFloatBar();
@@ -78,6 +89,32 @@ public class TransferDockController {
             hideFloatBar();
             if (mPanelAttached) removePanelWindows();
         }
+    }
+
+    /** Main-thread teardown; callbacks from a retired runtime cannot re-add windows. */
+    public void dispose() {
+        mDisposed = true;
+        mSidebarEnabled = false;
+        mMainHandler.removeCallbacksAndMessages(null);
+        if (mBlurListenerRegistered) {
+            try { mWindowManager.removeCrossWindowBlurEnabledListener(mBlurEnabledListener); }
+            catch (RuntimeException ignored) { }
+            mBlurListenerRegistered = false;
+        }
+        if (mPanelSlideAnim != null) {
+            mPanelSlideAnim.removeAllListeners();
+            mPanelSlideAnim.cancel();
+            mPanelSlideAnim = null;
+        }
+        for (View view : new View[]{mPanelView, mScrimView, mCapsuleView, mFloatBarView}) {
+            if (view == null) continue;
+            view.animate().cancel();
+            if (view.isAttachedToWindow()) {
+                try { mWindowManager.removeViewImmediate(view); } catch (RuntimeException ignored) { }
+            }
+        }
+        mPanelAttached = mScrimAttached = mCapsuleAttached = mFloatBarAttached = false;
+        TransferDockDragGuard.setDragging(false);
     }
 
     private int dp(float value) {

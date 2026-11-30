@@ -18,7 +18,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
-import android.view.WindowManager;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -83,6 +82,7 @@ public class ColorOSDockBar extends FrameLayout {
     private final float mDensity;
     private int mOrientation = ORIENTATION_HORIZONTAL;
     private boolean mIslandCompact;
+    private int mEdgeGestureInset;
     private HorizontalScrollView mScrollView;
     private ScrollView mVerticalScrollView;
     private LinearLayout mRow;
@@ -197,18 +197,31 @@ public class ColorOSDockBar extends FrameLayout {
      * its inner boundary as the usable edge; add 8 dp because the MIUI stub is
      * wider than the framework's systemGestures inset.
      */
-    private int edgeGestureInsetPx() {
-        int inset = 0;
-        try {
-            WindowManager wm = (WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE);
-            if (wm != null) {
-                Insets insets = wm.getCurrentWindowMetrics().getWindowInsets()
-                        .getInsetsIgnoringVisibility(WindowInsets.Type.systemGestures());
-                inset = Math.max(insets.left, insets.right);
-            }
-        } catch (Throwable ignored) {
-        }
-        return inset > 0 ? inset + dp(8) : 0;
+    private void cacheGestureInsets(WindowInsets windowInsets) {
+        if (windowInsets == null) return;
+        Insets insets = windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemGestures());
+        int inset = Math.max(insets.left, insets.right);
+        mEdgeGestureInset = inset > 0 ? inset + dp(8) : 0;
+    }
+
+    @Override
+    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        cacheGestureInsets(insets);
+        return super.onApplyWindowInsets(insets);
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        cacheGestureInsets(getRootWindowInsets());
+        requestApplyInsets();
+    }
+
+    @Override
+    protected void onConfigurationChanged(android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        mEdgeGestureInset = 0;
+        requestApplyInsets();
     }
 
     public void setOrientation(int orientation) {
@@ -249,6 +262,7 @@ public class ColorOSDockBar extends FrameLayout {
     @Override
     protected void onDetachedFromWindow() {
         stopAutoScroll();
+        if (mEnterAnimator != null) mEnterAnimator.cancel();
         super.onDetachedFromWindow();
     }
 
@@ -674,7 +688,7 @@ public class ColorOSDockBar extends FrameLayout {
         } else {
             // 1. Edge Auto-Scroll Handling (covering screen left and right edges, including lower corners)
             int screenWidth = getResources().getDisplayMetrics().widthPixels;
-            int edgeInset = edgeGestureInsetPx();
+            int edgeInset = mEdgeGestureInset;
             int leftEdge = edgeInset;
             int rightEdge = screenWidth - edgeInset;
             int[] dockScreenLoc = new int[2];

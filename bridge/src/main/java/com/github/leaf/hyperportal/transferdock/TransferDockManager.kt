@@ -34,14 +34,25 @@ class TransferDockManager private constructor(private val context: Context) {
         }
     }
 
-    private val baseDir = File(context.filesDir, "transfer_dock").apply { mkdirs() }
-    private val mediaDir = File(baseDir, "media").apply { mkdirs() }
+    private val baseDir = File(context.filesDir, "transfer_dock")
+    private val mediaDir = File(baseDir, "media")
     private val dataFile = File(baseDir, "items.json")
-    private val lock = Any()
+    // Also serializes a retiring hot-reload classloader with its replacement.
+    private val lock = (context.filesDir.absolutePath + "/hyperportal-dock-writes").intern()
     private val items = ArrayList<TransferDockItem>()
+    @Volatile private var snapshot: List<TransferDockItem> = emptyList()
 
-    init {
-        loadFromDisk()
+    @Volatile private var initialized = false
+
+    /** Worker/provider threads only. Main-thread getters always use the published snapshot. */
+    fun initialize() {
+        synchronized(lock) {
+            if (initialized) return
+            baseDir.mkdirs()
+            mediaDir.mkdirs()
+            loadFromDisk()
+            initialized = true
+        }
     }
 
     private fun loadFromDisk() {
@@ -51,13 +62,14 @@ class TransferDockManager private constructor(private val context: Context) {
             try {
                 val jsonStr = AtomicFile(dataFile).readFully().toString(Charsets.UTF_8)
                 val jsonArr = JSONArray(jsonStr)
-                for (i in 0 until jsonArr.length()) {
+                for (i in 0 until minOf(jsonArr.length(), MAX_ITEMS)) {
                     val obj = jsonArr.getJSONObject(i)
                     items.add(TransferDockItem.fromJson(obj))
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to load transfer dock items", e)
             }
+            publishSnapshot()
         }
     }
 
@@ -70,7 +82,7 @@ class TransferDockManager private constructor(private val context: Context) {
             try {
                 stream.write(json.toString().toByteArray(Charsets.UTF_8))
                 atomic.finishWrite(stream)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 atomic.failWrite(stream)
                 throw e
             }
@@ -78,18 +90,19 @@ class TransferDockManager private constructor(private val context: Context) {
     }
 
     fun getItems(): List<TransferDockItem> {
-        synchronized(lock) {
-            return ArrayList(items)
-        }
+        return snapshot
     }
 
     fun getItemCount(): Int {
-        synchronized(lock) {
-            return items.size
-        }
+        return snapshot.size
+    }
+
+    private fun publishSnapshot() {
+        snapshot = java.util.Collections.unmodifiableList(ArrayList(items))
     }
 
     fun saveText(text: String, sourcePkg: String?): TransferDockItem {
+        initialize()
         val trimmed = text.trim()
         val title = if (trimmed.length > 50) trimmed.substring(0, 50) + "..." else trimmed
         val timeStr = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
@@ -106,6 +119,7 @@ class TransferDockManager private constructor(private val context: Context) {
     }
 
     fun saveBitmap(bitmap: Bitmap, sourcePkg: String?): TransferDockItem? {
+        initialize()
         val id = UUID.randomUUID().toString()
         val imageFile = File(mediaDir, "img_${id}.png")
         val thumbFile = File(mediaDir, "thumb_${id}.jpg")
@@ -114,7 +128,7 @@ class TransferDockManager private constructor(private val context: Context) {
             FileOutputStream(imageFile).use { out ->
                 check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             imageFile.delete()
             Log.e(TAG, "Failed to save transfer dock bitmap", e)
             return null
@@ -152,6 +166,7 @@ class TransferDockManager private constructor(private val context: Context) {
     }
 
     fun saveFile(uri: Uri, mimeType: String?, fileName: String?, sourcePkg: String?): TransferDockItem? {
+        initialize()
         val id = UUID.randomUUID().toString()
         val mime = mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
         val displayName = fileName ?: "文件"
@@ -226,57 +241,70 @@ class TransferDockManager private constructor(private val context: Context) {
 
     private fun addItem(item: TransferDockItem) {
         synchronized(lock) {
+            if (Thread.currentThread().isInterrupted) {
+                cleanupItemFiles(item)
+                throw java.io.InterruptedIOException("Transfer dock runtime retired")
+            }
             items.add(0, item)
             val removed = if (items.size > MAX_ITEMS) items.removeAt(items.lastIndex) else null
             try {
                 saveToDisk()
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 items.removeAt(0)
                 if (removed != null) items.add(removed)
                 cleanupItemFiles(item)
                 throw e
             }
+            publishSnapshot()
             if (removed != null) cleanupItemFiles(removed)
         }
     }
 
-    fun removeItem(id: String) {
+    fun removeItem(id: String): Boolean {
+        initialize()
         synchronized(lock) {
+            if (Thread.currentThread().isInterrupted) return false
             val index = items.indexOfFirst { it.id == id }
-            if (index < 0) return
+            if (index < 0) return false
             val item = items.removeAt(index)
             try {
                 saveToDisk()
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 items.add(index, item)
                 Log.e(TAG, "Failed to remove transfer dock item", e)
-                return
+                return false
             }
+            publishSnapshot()
             cleanupItemFiles(item)
+            return true
         }
     }
 
     fun clearAll(): Boolean {
+        initialize()
         synchronized(lock) {
+            if (Thread.currentThread().isInterrupted) return false
             val removed = ArrayList(items)
             items.clear()
             try {
                 saveToDisk()
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 items.addAll(removed)
                 Log.e(TAG, "Failed to clear transfer dock items", e)
                 return false
             }
+            publishSnapshot()
             removed.forEach(::cleanupItemFiles)
             return true
         }
     }
 
-    internal fun storedItem(id: String): Pair<TransferDockItem, File>? = synchronized(lock) {
-        val item = items.firstOrNull { it.id == id } ?: return null
+    internal fun storedItem(id: String): Pair<TransferDockItem, File>? {
+        initialize()
+        val item = snapshot.firstOrNull { it.id == id } ?: return null
         val file = item.filePath?.let(::File) ?: return null
         if (file.parentFile != mediaDir || !file.isFile) return null
-        item to file
+        return item to file
     }
 
     fun exportItemUri(item: TransferDockItem): Uri? {

@@ -12,7 +12,7 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
+import com.github.leaf.hyperportal.util.BoundedBitmapDecoder;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -66,6 +66,8 @@ import java.util.List;
 public class TransferDockPanel extends FrameLayout {
 
     private static final String TAG = "TransferDockPanel";
+    private final android.os.Handler mIoResults = new android.os.Handler(android.os.Looper.getMainLooper());
+    private volatile int mLoadGeneration;
 
     public interface OnPanelDismissListener {
         void onPanelDismiss();
@@ -526,8 +528,21 @@ public class TransferDockPanel extends FrameLayout {
     }
 
     public void reloadItems() {
-        TransferDockManager mgr = TransferDockManager.getInstance(getContext());
-        List<TransferDockItem> list = mgr.getItems();
+        final int generation = ++mLoadGeneration;
+        TransferDockIo.execute(() -> {
+            if (generation != mLoadGeneration) return;
+            try {
+                TransferDockManager mgr = TransferDockManager.getInstance(getContext());
+                mgr.initialize();
+                List<TransferDockItem> list = mgr.getItems();
+                mIoResults.post(() -> {
+                    if (generation == mLoadGeneration && isAttachedToWindow()) bindItems(list);
+                });
+            } catch (Throwable ignored) { }
+        });
+    }
+
+    private void bindItems(List<TransferDockItem> list) {
         mCardContainer.removeAllViews();
 
         boolean empty = list.isEmpty();
@@ -559,10 +574,19 @@ public class TransferDockPanel extends FrameLayout {
         if (item.getType() == TransferDockItem.TYPE_IMAGE && item.getThumbnailPath() != null) {
             ImageView thumbView = new ImageView(getContext());
             thumbView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            Bitmap bmp = BitmapFactory.decodeFile(item.getThumbnailPath());
-            if (bmp != null) {
-                thumbView.setImageBitmap(bmp);
-            }
+            final int generation = mLoadGeneration;
+            TransferDockIo.execute(() -> {
+                if (generation != mLoadGeneration) return;
+                Bitmap loaded;
+                try { loaded = BoundedBitmapDecoder.thumbnail(item.getThumbnailPath()); }
+                catch (Throwable ignored) { return; }
+                if (loaded == null) return;
+                mIoResults.post(() -> {
+                    if (generation == mLoadGeneration && thumbView.isAttachedToWindow()) {
+                        thumbView.setImageBitmap(loaded);
+                    } else loaded.recycle();
+                });
+            });
             card.addView(thumbView, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         } else {
@@ -667,7 +691,7 @@ public class TransferDockPanel extends FrameLayout {
     @Nullable
     private ClipData buildDragClip(TransferDockItem item) {
         if (item.getType() != TransferDockItem.TYPE_TEXT) {
-            Uri uri = TransferDockManager.getInstance(getContext()).exportItemUri(item);
+            Uri uri = TransferDockFiles.uriFor(item);
             if (uri == null) {
                 Log.w(TAG, "cannot export non-text item for drag: " + item.getTitle());
                 return null;
@@ -745,7 +769,9 @@ public class TransferDockPanel extends FrameLayout {
         }
 
         int flags = View.DRAG_FLAG_GLOBAL | View.DRAG_FLAG_GLOBAL_URI_READ;
-        boolean started = cardView.startDragAndDrop(clipData, shadow, item, flags);
+        boolean started;
+        try { started = cardView.startDragAndDrop(clipData, shadow, item, flags); }
+        catch (RuntimeException failure) { started = false; }
         if (!started) {
             mDragActive = false;
             mDragPanelAside = false;
@@ -760,10 +786,11 @@ public class TransferDockPanel extends FrameLayout {
 
     private void copyItem(TransferDockItem item) {
         ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-        if (item.getType() == TransferDockItem.TYPE_IMAGE) {
-            Uri uri = TransferDockManager.getInstance(getContext()).exportItemUri(item);
+        if (item.getType() != TransferDockItem.TYPE_TEXT) {
+            Uri uri = TransferDockFiles.uriFor(item);
             if (uri != null) {
-                cm.setPrimaryClip(ClipData.newUri(getContext().getContentResolver(), "image", uri));
+                cm.setPrimaryClip(new ClipData(new ClipDescription("image",
+                        new String[]{item.getMimeType()}), new ClipData.Item(uri)));
                 Toast.makeText(getContext(), "图片已复制到剪贴板", Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -798,7 +825,7 @@ public class TransferDockPanel extends FrameLayout {
     private void shareItem(TransferDockItem item) {
         Intent shareIntent = new Intent(Intent.ACTION_SEND);
         Uri uri = item.getType() != TransferDockItem.TYPE_TEXT
-                ? TransferDockManager.getInstance(getContext()).exportItemUri(item)
+                ? TransferDockFiles.uriFor(item)
                 : null;
         if (item.getType() != TransferDockItem.TYPE_TEXT && uri == null) {
             Toast.makeText(getContext(), "图片准备失败，请重试", Toast.LENGTH_SHORT).show();
@@ -811,8 +838,8 @@ public class TransferDockPanel extends FrameLayout {
             }
             shareIntent.setType(mime);
             shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
-            shareIntent.setClipData(ClipData.newUri(
-                    getContext().getContentResolver(), "内容", uri));
+            shareIntent.setClipData(new ClipData(new ClipDescription("内容",
+                    new String[]{mime}), new ClipData.Item(uri)));
             shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } else {
             shareIntent.setType("text/plain");
@@ -822,18 +849,35 @@ public class TransferDockPanel extends FrameLayout {
         shareIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Intent chooser = Intent.createChooser(shareIntent, "分享到");
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        getContext().startActivity(chooser);
-        dismissWithAnim();
+        TransferDockIo.execute(() -> {
+            if (uri != null) com.github.leaf.hyperportal.system.PortalSystemUiModule.grantReadToCommonTargets(getContext(), uri);
+            mIoResults.post(() -> {
+                if (!isAttachedToWindow()) return;
+                try {
+                    getContext().startActivity(chooser);
+                    dismissWithAnim();
+                } catch (RuntimeException failure) {
+                    Toast.makeText(getContext(), "无法打开分享", Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
     }
 
     private void deleteItem(TransferDockItem item) {
-        TransferDockManager.getInstance(getContext()).removeItem(item.getId());
-        reloadItems();
-        Toast.makeText(getContext(), "已删除", Toast.LENGTH_SHORT).show();
-        if (TransferDockManager.getInstance(getContext()).getItemCount() == 0
-                && mController != null) {
-            mController.hideFloatBar();
-        }
+        TransferDockIo.execute(() -> {
+            boolean removed;
+            try { removed = TransferDockManager.getInstance(getContext()).removeItem(item.getId()); }
+            catch (Throwable ignored) { removed = false; }
+            final boolean success = removed;
+            mIoResults.post(() -> {
+                if (!isAttachedToWindow()) return;
+                reloadItems();
+                Toast.makeText(getContext(), success ? "已删除" : "删除失败", Toast.LENGTH_SHORT).show();
+                if (mController != null && TransferDockManager.getInstance(getContext()).getItemCount() == 0) {
+                    mController.hideFloatBar();
+                }
+            });
+        });
     }
 
     private void showItemOptionsLegacy(TransferDockItem item) {
@@ -873,12 +917,18 @@ public class TransferDockPanel extends FrameLayout {
     }
 
     private void clearTransferDock() {
-        TransferDockManager.getInstance(getContext()).clearAll();
-        reloadItems();
-        Toast.makeText(getContext(), "中转站已清空", Toast.LENGTH_SHORT).show();
-        if (mController != null) {
-            mController.hideFloatBar();
-        }
+        TransferDockIo.execute(() -> {
+            boolean cleared;
+            try { cleared = TransferDockManager.getInstance(getContext()).clearAll(); }
+            catch (Throwable ignored) { cleared = false; }
+            final boolean success = cleared;
+            mIoResults.post(() -> {
+                if (!isAttachedToWindow()) return;
+                reloadItems();
+                Toast.makeText(getContext(), success ? "中转站已清空" : "清空失败", Toast.LENGTH_SHORT).show();
+                if (success && mController != null) mController.hideFloatBar();
+            });
+        });
     }
 
     public void showWithAnim() {
@@ -945,6 +995,8 @@ public class TransferDockPanel extends FrameLayout {
 
     @Override
     protected void onDetachedFromWindow() {
+        mLoadGeneration++;
+        mIoResults.removeCallbacksAndMessages(null);
         mDragActive = false;
         if (mDialogHost != null) {
             mDialogHost.dismiss();

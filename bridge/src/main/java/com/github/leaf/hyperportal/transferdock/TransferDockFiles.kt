@@ -22,6 +22,9 @@ internal fun dockItemUri(item: TransferDockItem): Uri? {
 
 internal object TransferDockFiles {
     @JvmStatic
+    fun uriFor(item: TransferDockItem): Uri? = dockItemUri(item)
+
+    @JvmStatic
     fun handles(uri: Uri?): Boolean =
         uri?.authority == AUTHORITY && uri.pathSegments.size == 2 && uri.pathSegments.first() == PATH
 

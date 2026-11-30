@@ -31,6 +31,8 @@ import java.util.function.Supplier
 /** The plug-in owns the island window, the focus views and their transitions. */
 internal class TransferDockNativeIsland(private val context: Context, private val worker: Executor) {
     private var published: Pair<String, String>? = null
+    @Volatile private var closed = false
+    private var initialized = false
     private val dockIcon by lazy {
         val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
         BuiltInIconDrawable.create(BuiltInIconDrawable.TYPE_TRANSFER_DOCK).apply {
@@ -41,12 +43,15 @@ internal class TransferDockNativeIsland(private val context: Context, private va
     }
 
     fun show(right: String?, appBar: Boolean = false) {
+        if (closed) return
         val title = if (appBar) "应用条" else TITLE
         val snapshot = right?.let { title to it }
-        if (snapshot == published) return
+        if (initialized && snapshot == published) return
+        initialized = true
         val updating = published != null
         published = snapshot
         worker.execute {
+            if (closed) return@execute
             try {
                 val manager = context.getSystemService(NotificationManager::class.java)
                 if (right == null) {
@@ -101,11 +106,17 @@ internal class TransferDockNativeIsland(private val context: Context, private va
                         putBundle("miui.focus.pics", Bundle().apply { putParcelable(PICTURE, dockIcon) })
                     })
                     .build()
-                manager.notify(CHANNEL, NOTIFICATION_ID, notification)
-            } catch (e: Exception) {
+                if (!closed) manager.notify(CHANNEL, NOTIFICATION_ID, notification)
+            } catch (e: Throwable) {
                 Log.w(TAG, "Could not update the native transfer dock island", e)
             }
         }
+    }
+
+    fun close() {
+        closed = true
+        published = null
+        runCatching { context.getSystemService(NotificationManager::class.java).cancel(CHANNEL, NOTIFICATION_ID) }
     }
 
     companion object {
@@ -124,6 +135,26 @@ internal class TransferDockNativeIsland(private val context: Context, private va
         private var openSummary: Runnable? = null
         private var panelIsCurrent: ((View) -> Boolean)? = null
         private var dragHookReady = false
+        @Volatile private var retiring = false
+        private val observers = mutableListOf<SummaryObserver>()
+
+        @JvmStatic
+        fun dispose() {
+            retiring = true
+            val previous = synchronized(installed) {
+                observers.toList().also {
+                    observers.clear()
+                    installed.clear()
+                }
+            }
+            previous.forEach { it.close() }
+            summary = null
+            hitRect = null
+            isCurrentSummary = null
+            openSummary = null
+            panelIsCurrent = null
+            dragHookReady = false
+        }
 
         @JvmStatic
         fun isAvailable() = dragHookReady && panelIsCurrent != null
@@ -186,6 +217,7 @@ internal class TransferDockNativeIsland(private val context: Context, private va
         }
 
         private fun bind(xposed: XposedInterface, loader: ClassLoader, dock: Supplier<TransferDockIslandController?>) {
+            if (retiring) return
             try {
                 val real = Class.forName("$CONTENT_PACKAGE.DynamicIslandContentView", false, loader)
                 val fake = Class.forName("$CONTENT_PACKAGE.DynamicIslandContentFakeView", false, loader)
@@ -211,7 +243,8 @@ internal class TransferDockNativeIsland(private val context: Context, private va
                 val observer = SummaryObserver(currentData, extras, state, click, big, small, fakeBig, dock)
 
                 synchronized(installed) {
-                    if (installed.containsKey(real)) return
+                    if (retiring || installed.containsKey(real)) return
+                    observers.add(observer)
                     for (method in real.declaredMethods.filter {
                         (it.name == "updateBigIslandView" || it.name == "updateSmallIslandView") && it.parameterCount == 3
                     }) {
@@ -351,14 +384,20 @@ internal class TransferDockNativeIsland(private val context: Context, private va
             private val click: Method, private val big: Method, private val small: Method,
             private val fakeBig: Method, private val dock: Supplier<TransferDockIslandController?>,
         ) {
-            private val tracked = WeakHashMap<View, Unit>()
+            private val tracked = WeakHashMap<View, ViewTreeObserver.OnPreDrawListener>()
+
+            fun close() {
+                for ((view, listener) in tracked.toMap()) {
+                    if (view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnPreDrawListener(listener)
+                }
+                tracked.clear()
+            }
 
             fun attach(content: View) {
                 content.post {
-                    if (!content.isAttachedToWindow || tracked.containsKey(content)) return@post
-                    tracked[content] = Unit
+                    if (retiring || !content.isAttachedToWindow || tracked.containsKey(content)) return@post
                     val reference = WeakReference(content)
-                    content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                    val listener = object : ViewTreeObserver.OnPreDrawListener {
                         override fun onPreDraw(): Boolean {
                             val view = reference.get() ?: return true
                             guard {
@@ -379,7 +418,9 @@ internal class TransferDockNativeIsland(private val context: Context, private va
                             }
                             return true
                         }
-                    })
+                    }
+                    tracked[content] = listener
+                    content.viewTreeObserver.addOnPreDrawListener(listener)
                 }
             }
 

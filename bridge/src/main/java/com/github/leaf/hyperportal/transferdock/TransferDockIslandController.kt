@@ -8,7 +8,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
@@ -42,6 +41,7 @@ import com.github.leaf.hyperportal.view.ColorOSDockBar
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.Executor
+import com.github.leaf.hyperportal.util.BoundedBitmapDecoder
 import kotlin.math.roundToInt
 
 internal class TransferDockIslandController(
@@ -54,6 +54,8 @@ internal class TransferDockIslandController(
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val power = context.getSystemService(PowerManager::class.java)
     private val nativeIsland = TransferDockNativeIsland(context, worker)
+    @Volatile private var disposed = false
+    private var refreshGeneration = 0
     private val previewOutline = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) {
             val radius = minOf(dp(CARD_CORNER_DP).toFloat(), minOf(view.width, view.height) / 2f)
@@ -98,6 +100,31 @@ internal class TransferDockIslandController(
     private val endIncoming = Runnable { setIncoming(false) }
 
     private data class Panel(val interactive: Boolean, val revision: Int)
+
+    private fun background(action: () -> Unit) {
+        if (disposed) return
+        worker.execute {
+            try { if (!disposed) action() }
+            catch (_: Throwable) { main.post { if (!disposed) saveFailed() } }
+        }
+    }
+
+    fun dispose() {
+        disposed = true
+        enabled = false
+        appBarEnabled = false
+        appBar.finish("runtime disposed")
+        main.removeCallbacks(resetSaved)
+        main.removeCallbacks(endIncoming)
+        releasePanelDown()
+        finishOutbound()
+        for ((host, _) in panels.toMap()) host.removeAllViews()
+        panels.clear()
+        previews.evictAll()
+        latestImagePreview = null
+        items = emptyList()
+        nativeIsland.close()
+    }
 
     fun setAppBarEnabled(value: Boolean, landscapeAllowed: Boolean) {
         if (appBarEnabled == value && appBarLandscapeAllowed == landscapeAllowed) return
@@ -263,8 +290,15 @@ internal class TransferDockIslandController(
     }
 
     fun refreshItems(justSaved: Boolean = false) {
-        worker.execute {
-            val snapshot = TransferDockManager.getInstance(context).getItems()
+        if (disposed) return
+        val generation = ++refreshGeneration
+        background {
+            if (disposed) return@background
+            val snapshot = try { TransferDockManager.getInstance(context).apply { initialize() }.getItems() }
+                catch (_: Throwable) {
+                    main.post { if (!disposed) saveFailed() }
+                    return@background
+                }
             // The system may start its expansion transition on the next tap.
             // Prepare the images that can enter the initial viewport before posting.
             for (item in snapshot.take(4)) {
@@ -274,6 +308,7 @@ internal class TransferDockIslandController(
             }
             val latestPreview = snapshot.firstOrNull()?.let { previews.get(it.id) }
             main.post {
+                if (disposed || generation != refreshGeneration) return@post
                 items = snapshot
                 latestImagePreview = latestPreview
                 revision++
@@ -407,6 +442,7 @@ internal class TransferDockIslandController(
     }
 
     fun bindPanel(host: ViewGroup, interactive: Boolean) {
+        if (disposed) return
         if (panels[host] == Panel(interactive, revision)) return
         panels[host] = Panel(interactive, revision)
         if (appBar.active) {
@@ -491,12 +527,13 @@ internal class TransferDockIslandController(
         }
         scroll.post { scroll.scrollTo(scrollOffset, 0) }
         if (previewsToLoad.isEmpty()) return
-        worker.execute {
+        background {
             for ((item, view) in previewsToLoad) {
                 val bitmap = previews.get(item.id) ?: loadPreview(item) ?: continue
                 previews.put(item.id, bitmap)
                 main.post {
-                    view.get()?.let { showPreview(it, bitmap, previewWidth(scroll)) }
+                    if (disposed || panels[host]?.revision != revision || !host.isAttachedToWindow) return@post
+                    view.get()?.takeIf { it.isAttachedToWindow }?.let { showPreview(it, bitmap, previewWidth(scroll)) }
                 }
             }
         }
@@ -537,9 +574,11 @@ internal class TransferDockIslandController(
         if (!enabled || !canShow() || clearing || items.isEmpty()) return
         clearing = true
         val owner = WeakReference(window)
-        worker.execute {
-            val cleared = TransferDockManager.getInstance(context).clearAll()
+        background {
+            val cleared = try { TransferDockManager.getInstance(context).clearAll() }
+                catch (_: Throwable) { false }
             main.post {
+                if (disposed) return@post
                 clearing = false
                 if (!cleared) {
                     Toast.makeText(context, "清空失败", Toast.LENGTH_SHORT).show()
@@ -560,19 +599,12 @@ internal class TransferDockIslandController(
     }
 
     private fun loadPreview(item: TransferDockItem): Bitmap? {
-        return item.filePath?.let(::decodePreview) ?: item.thumbnailPath?.let(::decodePreview)
+        return item.thumbnailPath?.let(::decodePreview) ?: item.filePath?.let(::decodePreview)
     }
 
     private fun decodePreview(path: String): Bitmap? {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, options)
-        if (options.outWidth <= 0 || options.outHeight <= 0) return null
-        options.inSampleSize = 1
-        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 320) {
-            options.inSampleSize *= 2
-        }
-        options.inJustDecodeBounds = false
-        return BitmapFactory.decodeFile(path, options)
+        if (disposed) return null
+        return try { BoundedBitmapDecoder.thumbnail(path) } catch (_: Throwable) { null }
     }
 
     fun dragLatest(view: View): Boolean =
@@ -676,6 +708,7 @@ internal class TransferDockIslandController(
         (appBarLandscapeAllowed || context.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE)
 
     private fun render() {
+        if (disposed) return
         if (appBar.active && appBarEnabled && canShow()) {
             nativeIsland.show("拖到此处选择应用", appBar = true)
             return
