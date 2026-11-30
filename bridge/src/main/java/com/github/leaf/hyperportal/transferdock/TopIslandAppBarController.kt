@@ -39,6 +39,8 @@ internal class TopIslandAppBarController(
     private var expansionAttempted = false
     private var nativeWindow: View? = null
     val active get() = session.active
+    val showing get() = session.showing
+    private val endFeedback = Runnable { finish("drop feedback complete") }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -100,7 +102,7 @@ internal class TopIslandAppBarController(
     }
 
     fun prepare() {
-        if (active) finish("new payload")
+        if (showing) finish("new payload")
         session.prepare()
     }
 
@@ -128,6 +130,7 @@ internal class TopIslandAppBarController(
     }
 
     fun exited() {
+        if (!active) return
         x = -1f
         y = -1f
         hoverSince = 0L
@@ -137,6 +140,7 @@ internal class TopIslandAppBarController(
 
     fun setItems(value: List<ColorOSDockBar.DockItem>) {
         items = value.toList()
+        if (session.phase == IslandAppBarSession.Phase.CONFIRMING) return
         for ((host, panel) in panels.toList()) bind(host, panel.interactive)
     }
 
@@ -150,6 +154,11 @@ internal class TopIslandAppBarController(
     }
 
     fun bind(host: ViewGroup, interactive: Boolean) {
+        // Saving into the dock can refresh its items before the feedback finishes.
+        // Keep that refresh from replacing the very icon that is still animating.
+        val bound = panels[host]
+        if (session.phase == IslandAppBarSession.Phase.CONFIRMING &&
+            bound != null && bound.interactive == interactive && bound.bar.parent === host) return
         panels.remove(host)?.bar?.resetMagnification(false)
         host.removeAllViews()
         val bar = ColorOSDockBar(host.context).apply {
@@ -174,6 +183,7 @@ internal class TopIslandAppBarController(
     }?.value?.bar
 
     fun drop(rawX: Float, rawY: Float, clip: ClipData?): Boolean {
+        if (!active) return false
         val panel = realPanel()
         if (panel != null) session.expanded()
         val target = panel?.findHitTarget(rawX, rawY)
@@ -194,20 +204,30 @@ internal class TopIslandAppBarController(
             false
         }
         Log.i(TAG, "top app bar drop destination=$destination target=${target?.id} accepted=$accepted")
+        main.removeCallbacks(tick)
+        if (accepted && destination == IslandAppBarSession.DropDestination.APP_TARGET && target != null) {
+            val duration = panel.playIslandDropAnimation(target)
+            if (duration > 0 && session.confirmAppDrop()) {
+                main.postDelayed(endFeedback, duration)
+                return true
+            }
+        }
         finish("drop")
         return accepted
     }
 
-    fun finish(reason: String) {
-        val wasActive = active
-        session.finish()
+    fun finish(reason: String, preserveFeedback: Boolean = false) {
+        val wasShowing = showing
+        session.finish(preserveFeedback)
+        if (showing) return
         main.removeCallbacks(tick)
+        main.removeCallbacks(endFeedback)
         val window = nativeWindow ?: panels.entries.firstOrNull { it.value.interactive }?.key?.rootView
         panels.values.forEach { it.bar.resetMagnification(false) }
         panels.clear()
         window?.let { TransferDockNativeIsland.collapsePanel(it) }
         nativeWindow = null
-        if (wasActive || reason == "drop") {
+        if (wasShowing || reason == "drop") {
             Log.i(TAG, "top app bar finished: $reason")
             changed()
         }

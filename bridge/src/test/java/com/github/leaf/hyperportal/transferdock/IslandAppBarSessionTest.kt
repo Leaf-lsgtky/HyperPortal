@@ -6,6 +6,47 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class IslandAppBarSessionTest {
+    @Test fun acceptedAppFeedbackSurvivesLateDragEndButCannotDispatchAgain() {
+        val session = IslandAppBarSession()
+        session.begin()
+        session.requestExpansion()
+        session.expanded()
+        assertEquals(DropDestination.APP_TARGET, session.claimDrop(true))
+        assertTrue(session.confirmAppDrop())
+        assertFalse(session.active)
+        assertTrue(session.showing)
+        session.finish(preserveFeedback = true) // native ENDED / broadcast state 0
+        assertEquals(IslandAppBarSession.Phase.CONFIRMING, session.phase)
+        assertEquals(DropDestination.NONE, session.claimDrop(true, true, true))
+        assertFalse(session.begin())
+        assertFalse(session.confirmAppDrop())
+        session.finish() // animation completion, lock, disposal or config change
+        assertFalse(session.showing)
+    }
+
+    @Test fun newPayloadCancelsOldFeedbackAndStartsAFreshSession() {
+        val session = IslandAppBarSession()
+        session.begin()
+        session.expanded()
+        session.claimDrop(true)
+        session.confirmAppDrop()
+        session.prepare()
+        assertFalse(session.showing)
+        assertTrue(session.begin())
+        assertFalse(session.confirmAppDrop())
+    }
+
+    @Test fun summarySaveAndRejectedDropCannotStartAppFeedback() {
+        for (save in listOf(false, true)) {
+            val session = IslandAppBarSession()
+            session.begin()
+            session.claimDrop(false, saveEnabled = save, summaryHit = true)
+            assertFalse(session.confirmAppDrop())
+            session.finish(preserveFeedback = true)
+            assertFalse(session.showing)
+        }
+    }
+
     @Test fun expansionSurvivesLossOfSummaryBounds() {
         val session = IslandAppBarSession()
         assertTrue(session.begin())

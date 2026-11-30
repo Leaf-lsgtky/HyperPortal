@@ -72,8 +72,8 @@ public class ColorOSDockBar extends FrameLayout {
     public static final int ORIENTATION_HORIZONTAL = 0;
     public static final int ORIENTATION_VERTICAL = 1;
 
-    private static final int ID_ICON = 0x7f09005d;
-    private static final int ID_TEXT = 0x7f090061;
+    static final int ID_ICON = 0x7f09005d;
+    static final int ID_TEXT = 0x7f090061;
 
     // ColorOS PathInterpolator(0.3f, 0.0f, 0.7f, 1.0f) from Lv5/k;-><clinit>
     private static final PathInterpolator sPathInterpolator =
@@ -82,6 +82,7 @@ public class ColorOSDockBar extends FrameLayout {
     private final float mDensity;
     private int mOrientation = ORIENTATION_HORIZONTAL;
     private boolean mIslandCompact;
+    private boolean mIslandDropAnimating;
     private int mEdgeGestureInset;
     private HorizontalScrollView mScrollView;
     private ScrollView mVerticalScrollView;
@@ -262,6 +263,7 @@ public class ColorOSDockBar extends FrameLayout {
     @Override
     protected void onDetachedFromWindow() {
         stopAutoScroll();
+        if (mIslandCompact) resetMagnification(false);
         if (mEnterAnimator != null) mEnterAnimator.cancel();
         super.onDetachedFromWindow();
     }
@@ -389,6 +391,7 @@ public class ColorOSDockBar extends FrameLayout {
     }
 
     public void setItems(List<DockItem> items) {
+        if (mIslandCompact) resetMagnification(false);
         mItems.clear();
         mRow.removeAllViews();
         if (items != null) {
@@ -407,6 +410,14 @@ public class ColorOSDockBar extends FrameLayout {
     }
 
     private View createItemView(DockItem item) {
+        if (mIslandCompact) {
+            IslandAppBarItemView itemView = new IslandAppBarItemView(getContext(), item, resolveIcon(item));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    dp(IslandAppBarItemView.WIDTH_DP), dp(IslandAppBarItemView.HEIGHT_DP));
+            params.bottomMargin = dp(8);
+            itemView.setLayoutParams(params);
+            return itemView;
+        }
         if (mOrientation == ORIENTATION_VERTICAL) {
             // Vertical dock item: width = 88dp, height = 74dp
             FrameLayout itemLayout = new FrameLayout(getContext());
@@ -558,6 +569,7 @@ public class ColorOSDockBar extends FrameLayout {
     }
 
     private void updateFisheyeDuringScroll() {
+        if (mIslandDropAnimating) return;
         if (mLastRawX < 0 || mLastRawY < 0 || mRow == null || mRow.getChildCount() == 0) {
             return;
         }
@@ -618,6 +630,7 @@ public class ColorOSDockBar extends FrameLayout {
      * @param rawY Screen touch Y coordinate
      */
     public void onDragLocation(float rawX, float rawY) {
+        if (mIslandDropAnimating) return;
         if (mRow == null || mRow.getChildCount() == 0) {
             return;
         }
@@ -721,6 +734,10 @@ public class ColorOSDockBar extends FrameLayout {
         // 2. Fisheye Magnification within Dock
         mLastTouchX = rowTouchX;
         mLastTouchY = rowTouchY;
+        if (mIslandCompact) {
+            updateIslandSelection(islandItemAt(rowTouchX, rowTouchY), true);
+            return;
+        }
         if (mExpansionProgress < 1.0f && (mEnterAnimator == null || !mEnterAnimator.isRunning())) {
             startEnterAnimation(rawX, rawY);
         } else {
@@ -730,6 +747,10 @@ public class ColorOSDockBar extends FrameLayout {
 
     private void applyFisheye(float rowTouchX, float rowTouchY) {
         if (mRow == null || mRow.getChildCount() == 0) return;
+        if (mIslandCompact) {
+            updateIslandSelection(islandItemAt(rowTouchX, rowTouchY), true);
+            return;
+        }
         if (mMagnificationReset) {
             // A returning finger takes over from the reset animation once.
             // Otherwise its animator keeps overwriting the live fisheye values.
@@ -914,13 +935,51 @@ public class ColorOSDockBar extends FrameLayout {
     }
 
     public void onDragExited() {
+        if (mIslandDropAnimating) return;
         resetMagnification(true);
+    }
+
+    @Nullable
+    private View islandItemAt(float rowX, float rowY) {
+        for (int i = 0; i < mRow.getChildCount(); i++) {
+            View child = mRow.getChildAt(i);
+            if (DockViewport.contains(rowX, rowY, child.getLeft(), child.getTop(), child.getRight(), child.getBottom())) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    private void updateIslandSelection(@Nullable View selected, boolean animate) {
+        for (int i = 0; i < mRow.getChildCount(); i++) {
+            View child = mRow.getChildAt(i);
+            if (child instanceof IslandAppBarItemView) {
+                ((IslandAppBarItemView) child).setHighlighted(child == selected, animate);
+            }
+        }
+    }
+
+    /** Only accepted app drops get this feedback; no new window or copied icon bitmap. */
+    public long playIslandDropAnimation(DockItem target) {
+        if (!mIslandCompact || mRow == null || !isAttachedToWindow() || !isShown()) return 0L;
+        for (int i = 0; i < mRow.getChildCount(); i++) {
+            View child = mRow.getChildAt(i);
+            if (child instanceof IslandAppBarItemView && child.getTag() == target) {
+                stopAutoScroll();
+                updateIslandSelection(child, true);
+                mIslandDropAnimating = true;
+                ((IslandAppBarItemView) child).playDropFeedback();
+                return IslandAppBarItemView.DROP_FEEDBACK_MS;
+            }
+        }
+        return 0L;
     }
 
     /**
      * Resets magnification smoothly (or immediately) back to 1.0f and 0 translation.
      */
     public void resetMagnification(boolean animate) {
+        mIslandDropAnimating = false;
         if (mEnterAnimator != null) {
             // Cancellation must not run the enter completion and restore the
             // fisheye just as we are trying to reset it.
@@ -934,6 +993,10 @@ public class ColorOSDockBar extends FrameLayout {
         stopAutoScroll();
         boolean alreadyReset = mMagnificationReset;
         mMagnificationReset = true;
+        if (mIslandCompact) {
+            if (mRow != null) updateIslandSelection(null, animate);
+            return;
+        }
         // Locations above the row arrive continuously on the way out. Do not
         // rebuild two property animations per item for every location sample.
         if (animate && alreadyReset) return;
@@ -977,6 +1040,10 @@ public class ColorOSDockBar extends FrameLayout {
         float rowTouchX = rawX - rowScreenLoc[0];
         float rowTouchY = rawY - rowScreenLoc[1];
 
+        if (mIslandCompact) {
+            View child = islandItemAt(rowTouchX, rowTouchY);
+            return child != null && child.getTag() instanceof DockItem ? (DockItem) child.getTag() : null;
+        }
         if (mOrientation == ORIENTATION_VERTICAL) {
             if (rowTouchX < -dp(40) || rowTouchX > mRow.getWidth() + dp(40)
                     || rowTouchY < -dp(20) || rowTouchY > mRow.getHeight() + dp(20)) {

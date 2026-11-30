@@ -168,7 +168,7 @@ internal class TransferDockIslandController(
         if (appBarEnabled) {
             main.removeCallbacks(endIncoming)
             if (value && canShowAppBar() && outboundWindow == null && !TransferDockDragGuard.isDragging()) appBar.begin()
-            else if (!value) appBar.finish("drag ended")
+            else if (!value) appBar.finish("drag ended", preserveFeedback = true)
             return
         }
         if (value && (!enabled || outboundWindow != null)) return
@@ -260,7 +260,7 @@ internal class TransferDockIslandController(
                 DragEvent.ACTION_DRAG_EXITED -> appBar.exited()
                 DragEvent.ACTION_DRAG_ENDED -> {
                     appBarNativeDrag = false
-                    appBar.finish("native drag ended")
+                    appBar.finish("native drag ended", preserveFeedback = true)
                 }
             }
             return false
@@ -352,7 +352,7 @@ internal class TransferDockIslandController(
             touchTarget = null
             panelGesture = null
             panelDownTime = -1L
-            if (!mayStart || !enabled || appBar.active || !canShow()) return false
+            if (!mayStart || !enabled || appBar.showing || !canShow()) return false
             val target = panelAt(window, event.x.toInt(), event.y.toInt()) ?: return false
             touchTarget = WeakReference(target)
             panelDownTime = event.downTime
@@ -430,7 +430,7 @@ internal class TransferDockIslandController(
     }
 
     fun isPanelGesture(window: View, event: MotionEvent): Boolean {
-        if (!enabled || appBar.active) return false
+        if (!enabled || appBar.showing) return false
         if (panelDownTime == event.downTime) {
             return panelGesture?.owner != TransferDockPanelGesture.Owner.NATIVE
         }
@@ -455,7 +455,7 @@ internal class TransferDockIslandController(
         if (disposed) return
         if (panels[host] == Panel(interactive, revision)) return
         panels[host] = Panel(interactive, revision)
-        if (appBar.active) {
+        if (appBar.showing) {
             appBar.bind(host, interactive)
             return
         }
@@ -621,7 +621,7 @@ internal class TransferDockIslandController(
         items.firstOrNull()?.let { startDrag(view, it, false) } == true
 
     private fun startDrag(view: View, item: TransferDockItem, useCard: Boolean): Boolean {
-        if (!enabled || incoming || appBar.active || outboundWindow != null || !canShow() || !view.isAttachedToWindow) return false
+        if (!enabled || incoming || appBar.showing || outboundWindow != null || !canShow() || !view.isAttachedToWindow) return false
         val clip = clipFor(item, forDrag = true) ?: return false
         val shadow = if (useCard) View.DragShadowBuilder(view) else summaryDragShadow(view, item)
         outboundWindow = WeakReference(view.rootView)
@@ -719,7 +719,7 @@ internal class TransferDockIslandController(
 
     private fun render() {
         if (disposed) return
-        if (appBar.active && appBarEnabled && canShow()) {
+        if (appBar.showing && appBarEnabled && canShow()) {
             nativeIsland.show("悬停展开", appBar = true, left = if (enabled) "松手保存" else null)
             return
         }
