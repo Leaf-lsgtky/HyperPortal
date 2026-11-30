@@ -75,7 +75,7 @@ internal class TransferDockIslandController(
         revision++
         for ((host, panel) in panels.toList()) bindPanel(host, panel.interactive)
         render()
-    }, onAppBarDrop)
+    }, onAppBarDrop, { enabled && canShowAppBar() }, ::saveIncoming)
     private var incoming = false
     private var hovering = false
     private var saved = false
@@ -139,6 +139,7 @@ internal class TransferDockIslandController(
 
     fun setAppBarItems(value: List<ColorOSDockBar.DockItem>) = appBar.setItems(value)
     fun setAppBarEdgeMargin(value: Int) = appBar.setEdgeMargin(value)
+    fun setAppBarHoverDuration(value: Int) = appBar.setHoverDuration(value)
 
     /** ACTION_SHOW marks a new payload; delayed state-1 updates cannot revive a finished drag. */
     fun prepareAppBarDrag() {
@@ -208,13 +209,22 @@ internal class TransferDockIslandController(
     }
 
     fun dropAt(x: Float, y: Float, clip: ClipData?): Boolean {
-        if (appBarEnabled || appBarNativeDrag) return false // Never save a top-app-bar drop to the dock.
+        // Top mode arbitrates save vs. launch at the native DROP, exactly once.
+        if (appBarEnabled || appBarNativeDrag) return false
         if (!incoming || !canShow() || clip == null || !TransferDockNativeIsland.hit(x, y)) return false
         if (!clip.description.hasMimeType(PORTAL_MIME)) return false
+        val accepted = saveIncoming(clip)
+        if (accepted) setIncoming(false)
+        return accepted
+    }
+
+    private fun saveIncoming(clip: ClipData): Boolean {
+        if (!enabled || !canShow() || clip.itemCount == 0 || !clip.description.hasMimeType(PORTAL_MIME)) return false
         val accepted = onDrop(clip)
         if (accepted) {
+            saved = false
             saving = true
-            setIncoming(false)
+            main.removeCallbacks(resetSaved)
         }
         return accepted
     }
@@ -710,7 +720,7 @@ internal class TransferDockIslandController(
     private fun render() {
         if (disposed) return
         if (appBar.active && appBarEnabled && canShow()) {
-            nativeIsland.show("拖到此处选择应用", appBar = true)
+            nativeIsland.show("悬停展开", appBar = true, left = if (enabled) "松手保存" else null)
             return
         }
         val text = if (!enabled || !canShow()) null else when {

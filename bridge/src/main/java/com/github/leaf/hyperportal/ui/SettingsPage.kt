@@ -73,6 +73,9 @@ fun SettingsPage(bottomPadding: Dp) {
     var triggerPosition by remember {
         mutableStateOf(HyperPortalPreferences.getConfig(context).triggerPosition)
     }
+    var islandHoverDuration by remember {
+        mutableIntStateOf(HyperPortalPreferences.getConfig(context).islandHoverDuration)
+    }
     var blacklist by remember {
         mutableStateOf(HyperPortalPreferences.getConfig(context).blacklist)
     }
@@ -97,6 +100,7 @@ fun SettingsPage(bottomPadding: Dp) {
                 colorosConsumeAnim = config.colorosConsumeAnim
                 triggerThreshold = config.triggerThreshold
                 triggerPosition = config.triggerPosition
+                islandHoverDuration = config.islandHoverDuration
                 blacklist = config.blacklist
                 preloadTextSegmenter = config.preloadTextSegmenter
             }
@@ -282,6 +286,28 @@ fun SettingsPage(bottomPadding: Dp) {
                         }
                         triggerPosition = newPos
                         HyperPortalPreferences.setTriggerPosition(context, newPos)
+                    },
+                )
+                if (isTop) SliderPreference(
+                    title = stringResource(R.string.island_hover_duration_title),
+                    summary = stringResource(
+                        if (transferDockIsland) R.string.island_hover_duration_summary_save
+                        else R.string.island_hover_duration_summary,
+                        islandHoverDuration,
+                    ),
+                    value = islandHoverDuration.toFloat(),
+                    valueRange = HyperPortalPreferences.MIN_ISLAND_HOVER_DURATION.toFloat()..
+                        HyperPortalPreferences.MAX_ISLAND_HOVER_DURATION.toFloat(),
+                    steps = (HyperPortalPreferences.MAX_ISLAND_HOVER_DURATION -
+                        HyperPortalPreferences.MIN_ISLAND_HOVER_DURATION) /
+                        HyperPortalPreferences.ISLAND_HOVER_DURATION_STEP - 1,
+                    enabled = masterSwitch,
+                    onValueChange = { raw ->
+                        val rounded = HyperPortalPreferences.normalizeIslandHoverDuration(Math.round(raw))
+                        if (rounded != islandHoverDuration) {
+                            islandHoverDuration = rounded
+                            HyperPortalPreferences.setIslandHoverDuration(context, rounded)
+                        }
                     },
                 )
                 if (!isTop) SliderPreference(

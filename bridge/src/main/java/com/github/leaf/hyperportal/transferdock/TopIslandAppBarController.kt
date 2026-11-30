@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.widget.TextView
 import android.view.Gravity
 import android.graphics.Color
+import com.github.leaf.hyperportal.data.HyperPortalPreferences
 import com.github.leaf.hyperportal.view.ColorOSDockBar
 import java.util.WeakHashMap
 
@@ -20,12 +21,15 @@ internal class TopIslandAppBarController(
     private val canShow: () -> Boolean,
     private val changed: () -> Unit,
     private val onDrop: (ColorOSDockBar.DockItem, ClipData, Float, Float) -> Boolean,
+    private val canSave: () -> Boolean,
+    private val onSave: (ClipData) -> Boolean,
 ) {
     private val session = IslandAppBarSession()
     private data class Panel(val bar: ColorOSDockBar, val interactive: Boolean)
     private val panels = WeakHashMap<ViewGroup, Panel>()
     private var items = emptyList<ColorOSDockBar.DockItem>()
     private var edgeMargin = 86
+    private var hoverDuration = HyperPortalPreferences.DEFAULT_ISLAND_HOVER_DURATION.toLong()
     private var x = -1f
     private var y = -1f
     private var hoverSince = 0L
@@ -62,7 +66,7 @@ internal class TopIslandAppBarController(
                     IslandAppBarSession.Phase.HINT -> {
                         if (TransferDockNativeIsland.hit(x, y)) {
                             if (hoverSince == 0L) hoverSince = now
-                            if (!expansionAttempted && now - hoverSince >= 180L) {
+                            if (!expansionAttempted && now - hoverSince >= hoverDuration) {
                                 expansionAttempted = true
                                 session.requestExpansion()
                                 openingAt = now
@@ -141,6 +145,10 @@ internal class TopIslandAppBarController(
         panels.values.forEach { it.bar.setEdgeScrollMarginDp(value) }
     }
 
+    fun setHoverDuration(value: Int) {
+        hoverDuration = HyperPortalPreferences.normalizeIslandHoverDuration(value).toLong()
+    }
+
     fun bind(host: ViewGroup, interactive: Boolean) {
         panels.remove(host)?.bar?.resetMagnification(false)
         host.removeAllViews()
@@ -169,14 +177,23 @@ internal class TopIslandAppBarController(
         val panel = realPanel()
         if (panel != null) session.expanded()
         val target = panel?.findHitTarget(rawX, rawY)
-        val claimed = session.claimDrop(target != null && clip != null)
-        val accepted = if (claimed && target != null && clip != null) {
-            try { onDrop(target, clip, rawX, rawY) } catch (e: RuntimeException) {
-                Log.w(TAG, "top app bar dispatch rejected", e)
-                false
+        val destination = session.claimDrop(
+            validTarget = target != null && clip != null,
+            saveEnabled = clip != null && canSave(),
+            summaryHit = TransferDockNativeIsland.hit(rawX, rawY),
+        )
+        val accepted = try {
+            when (destination) {
+                IslandAppBarSession.DropDestination.TRANSFER_DOCK -> clip != null && onSave(clip)
+                IslandAppBarSession.DropDestination.APP_TARGET ->
+                    target != null && clip != null && onDrop(target, clip, rawX, rawY)
+                IslandAppBarSession.DropDestination.NONE -> false
             }
-        } else false
-        Log.i(TAG, "top app bar drop target=${target?.id} accepted=$accepted")
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "top app bar dispatch rejected", e)
+            false
+        }
+        Log.i(TAG, "top app bar drop destination=$destination target=${target?.id} accepted=$accepted")
         finish("drop")
         return accepted
     }

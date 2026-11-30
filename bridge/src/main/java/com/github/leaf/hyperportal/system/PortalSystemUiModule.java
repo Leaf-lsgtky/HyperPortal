@@ -96,6 +96,9 @@ import io.github.libxposed.api.XposedModuleInterface;
 
 import static com.github.leaf.hyperportal.data.HyperPortalPreferences.DEFAULT_DRAG_GLOW_ENABLED;
 import static com.github.leaf.hyperportal.data.HyperPortalPreferences.KEY_DRAG_GLOW_ENABLED;
+import static com.github.leaf.hyperportal.data.HyperPortalPreferences.DEFAULT_ISLAND_HOVER_DURATION;
+import static com.github.leaf.hyperportal.data.HyperPortalPreferences.KEY_ISLAND_HOVER_DURATION;
+import static com.github.leaf.hyperportal.data.HyperPortalPreferences.normalizeIslandHoverDuration;
 
 /**
  * SystemUI Injection Module for HyperPortal.
@@ -758,6 +761,8 @@ public final class PortalSystemUiModule {
             bundle.putBoolean("transfer_dock_island", prefs.getBoolean("transfer_dock_island", false));
             bundle.putInt("trigger_threshold", prefs.getInt("trigger_threshold", 76));
             bundle.putString("trigger_position", prefs.getString("trigger_position", "bottom"));
+            bundle.putInt(KEY_ISLAND_HOVER_DURATION, normalizeIslandHoverDuration(
+                    prefs.getInt(KEY_ISLAND_HOVER_DURATION, DEFAULT_ISLAND_HOVER_DURATION)));
             bundle.putBoolean("landscape_trigger", prefs.getBoolean("landscape_trigger", false));
             bundle.putInt("long_press_duration", prefs.getInt("long_press_duration", 800));
             bundle.putInt("touch_slop", prefs.getInt("touch_slop", 24));
@@ -892,6 +897,8 @@ public final class PortalSystemUiModule {
         private Uri mDragSourceUri;
         private boolean mIgnoreUntilNextPayload;
         private int mEdgeScrollMargin = 86;
+        private int mIslandHoverDuration = DEFAULT_ISLAND_HOVER_DURATION;
+        private boolean mIslandHoverConfigReceived;
         private boolean mPositionConfigReceived;
 
         private final ExecutorService mQrExecutor = previewExecutor("hyperportal-qr");
@@ -1073,6 +1080,10 @@ public final class PortalSystemUiModule {
                 if (bundle.containsKey("trigger_threshold")) {
                     editor.putInt("trigger_threshold", bundle.getInt("trigger_threshold", 76));
                 }
+                if (bundle.containsKey(KEY_ISLAND_HOVER_DURATION)) {
+                    editor.putInt(KEY_ISLAND_HOVER_DURATION, normalizeIslandHoverDuration(
+                            bundle.getInt(KEY_ISLAND_HOVER_DURATION, DEFAULT_ISLAND_HOVER_DURATION)));
+                }
                 if (bundle.containsKey("master_switch")) {
                     editor.putBoolean("master_switch", bundle.getBoolean("master_switch", true));
                 }
@@ -1169,6 +1180,10 @@ public final class PortalSystemUiModule {
                 mDockBar.setEdgeScrollMarginDp(result.getInt("edge_scroll_margin", 86));
             }
             mEdgeScrollMargin = result.getInt("edge_scroll_margin", 86);
+            if (!mIslandHoverConfigReceived) {
+                mIslandHoverDuration = normalizeIslandHoverDuration(
+                        result.getInt(KEY_ISLAND_HOVER_DURATION, DEFAULT_ISLAND_HOVER_DURATION));
+            }
             int thresholdPct = result.getInt("trigger_threshold", 76);
             if (thresholdPct >= 50 && thresholdPct <= 95) {
                 mTriggerThreshold = thresholdPct / 100.0f;
@@ -1669,6 +1684,7 @@ public final class PortalSystemUiModule {
             if (mTransferDockIsland != null) {
                 mTransferDockIsland.setAppBarEnabled(mMasterEnabled && "top".equals(mTriggerPosition), mLandscapeAllowed);
                 mTransferDockIsland.setAppBarEdgeMargin(mEdgeScrollMargin);
+                mTransferDockIsland.setAppBarHoverDuration(mIslandHoverDuration);
                 syncIslandAppBarTargets();
             }
             if (island) {
@@ -2604,6 +2620,11 @@ public final class PortalSystemUiModule {
                 mTriggerPosition = pos;
             }
             mEdgeScrollMargin = intent.getIntExtra("edge_scroll_margin", mEdgeScrollMargin);
+            if (intent.hasExtra(KEY_ISLAND_HOVER_DURATION)) {
+                mIslandHoverConfigReceived = true;
+                mIslandHoverDuration = normalizeIslandHoverDuration(
+                        intent.getIntExtra(KEY_ISLAND_HOVER_DURATION, DEFAULT_ISLAND_HOVER_DURATION));
+            }
             if (!mMasterEnabled || !previousPosition.equals(mTriggerPosition)) {
                 if (mCurrentState > 0) {
                     handleDragStateChanged(0, 0f);

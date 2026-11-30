@@ -55,6 +55,7 @@ public class PortalFileProvider extends ContentProvider {
             bundle.putBoolean("coloros_consume_anim", cfg.getColorosConsumeAnim());
             bundle.putInt("trigger_threshold", cfg.getTriggerThreshold());
             bundle.putString("trigger_position", cfg.getTriggerPosition());
+            bundle.putInt(HyperPortalPreferences.KEY_ISLAND_HOVER_DURATION, cfg.getIslandHoverDuration());
             bundle.putStringArrayList("gesture_blacklist", new ArrayList<>(cfg.getBlacklist()));
             bundle.putInt("target_limit", cfg.getTargetLimit());
             bundle.putStringArrayList("target_pinned", new ArrayList<>(cfg.getPinnedTargetKeys()));

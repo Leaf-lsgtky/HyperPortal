@@ -42,9 +42,9 @@ internal class TransferDockNativeIsland(private val context: Context, private va
         Icon.createWithBitmap(bitmap)
     }
 
-    fun show(right: String?, appBar: Boolean = false) {
+    fun show(right: String?, appBar: Boolean = false, left: String? = null) {
         if (closed) return
-        val title = if (appBar) "应用条" else TITLE
+        val title = left ?: if (appBar) "应用条" else TITLE
         val snapshot = right?.let { title to it }
         if (initialized && snapshot == published) return
         initialized = true

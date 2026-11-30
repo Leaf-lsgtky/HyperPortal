@@ -58,6 +58,12 @@ object HyperPortalPreferences {
     const val DEFAULT_TRIGGER_POSITION = POSITION_BOTTOM
     const val KEY_TRANSFER_DOCK_ISLAND = "transfer_dock_island"
 
+    const val KEY_ISLAND_HOVER_DURATION = "island_hover_duration"
+    const val DEFAULT_ISLAND_HOVER_DURATION = 500
+    const val MIN_ISLAND_HOVER_DURATION = 100
+    const val MAX_ISLAND_HOVER_DURATION = 2000
+    const val ISLAND_HOVER_DURATION_STEP = 50
+
     const val KEY_BLACKLIST = "gesture_blacklist"
 
     const val KEY_PRELOAD_TEXT_SEGMENTER = "preload_text_segmenter"
@@ -133,6 +139,7 @@ object HyperPortalPreferences {
         val colorosConsumeAnim: Boolean,
         val triggerThreshold: Int,
         val triggerPosition: String,
+        val islandHoverDuration: Int,
         val transferDockIsland: Boolean,
         val blacklist: Set<String>,
         val preloadTextSegmenter: Boolean,
@@ -181,6 +188,9 @@ object HyperPortalPreferences {
             colorosConsumeAnim = prefs.getBoolean(KEY_COLOROS_CONSUME_ANIM, DEFAULT_COLOROS_CONSUME_ANIM),
             triggerThreshold = prefs.getInt(KEY_TRIGGER_THRESHOLD, DEFAULT_TRIGGER_THRESHOLD),
             triggerPosition = prefs.getString(KEY_TRIGGER_POSITION, DEFAULT_TRIGGER_POSITION) ?: DEFAULT_TRIGGER_POSITION,
+            islandHoverDuration = normalizeIslandHoverDuration(
+                prefs.getInt(KEY_ISLAND_HOVER_DURATION, DEFAULT_ISLAND_HOVER_DURATION),
+            ),
             transferDockIsland = prefs.getBoolean(KEY_TRANSFER_DOCK_ISLAND, false),
             blacklist = prefs.getStringSet(KEY_BLACKLIST, emptySet())?.toSet() ?: emptySet(),
             preloadTextSegmenter = prefs.getBoolean(
@@ -266,6 +276,19 @@ object HyperPortalPreferences {
 
     fun setTransferDockIsland(context: Context, enabled: Boolean) {
         getPrefs(context).edit { putBoolean(KEY_TRANSFER_DOCK_ISLAND, enabled) }
+        notifyChanged(context)
+    }
+
+    @JvmStatic
+    fun normalizeIslandHoverDuration(duration: Int): Int {
+        val offset = duration.coerceIn(MIN_ISLAND_HOVER_DURATION, MAX_ISLAND_HOVER_DURATION) -
+            MIN_ISLAND_HOVER_DURATION
+        return MIN_ISLAND_HOVER_DURATION +
+            ((offset + ISLAND_HOVER_DURATION_STEP / 2) / ISLAND_HOVER_DURATION_STEP) * ISLAND_HOVER_DURATION_STEP
+    }
+
+    fun setIslandHoverDuration(context: Context, duration: Int) {
+        getPrefs(context).edit { putInt(KEY_ISLAND_HOVER_DURATION, normalizeIslandHoverDuration(duration)) }
         notifyChanged(context)
     }
 
@@ -424,6 +447,7 @@ object HyperPortalPreferences {
             intent.putExtra(KEY_COLOROS_CONSUME_ANIM, cfg.colorosConsumeAnim)
             intent.putExtra(KEY_TRIGGER_THRESHOLD, cfg.triggerThreshold)
             intent.putExtra(KEY_TRIGGER_POSITION, cfg.triggerPosition)
+            intent.putExtra(KEY_ISLAND_HOVER_DURATION, cfg.islandHoverDuration)
             intent.putExtra(KEY_TRANSFER_DOCK_ISLAND, cfg.transferDockIsland)
             intent.putExtra(KEY_TARGET_LIMIT, cfg.targetLimit)
             intent.putExtra(KEY_DEDUPLICATE_APP_TARGETS, cfg.deduplicateAppTargets)
