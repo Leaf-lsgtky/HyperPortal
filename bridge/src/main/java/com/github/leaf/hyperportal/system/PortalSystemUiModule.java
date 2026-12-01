@@ -165,6 +165,9 @@ public final class PortalSystemUiModule {
 
     private static final Set<String> sHookedProviderClasses =
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private static final long STAGING_WAIT_TIMEOUT_MS = 2500L;
+    private static final String STAGING_PART_SUFFIX = PendingStagingRegistry.STAGING_PART_SUFFIX;
+    private static final PendingStagingRegistry sStagingRegistry = new PendingStagingRegistry();
     private static volatile String sLastAesPackage;
     private static volatile long sLastAesWriteAt;
     private static volatile XposedInterface sXposed;
@@ -204,6 +207,58 @@ public final class PortalSystemUiModule {
         } catch (java.util.concurrent.RejectedExecutionException ignored) {
             return false;
         }
+    }
+
+    private static boolean isMainThread() {
+        return Looper.myLooper() == Looper.getMainLooper();
+    }
+
+    private static String extractIncomingName(Uri uri) {
+        if (uri == null || !SYSUI_PROVIDER_AUTHORITY.equals(uri.getAuthority())) {
+            return null;
+        }
+        String path = uri.getPath();
+        if (path == null || !path.startsWith(INCOMING_PATH_PREFIX)) {
+            return null;
+        }
+        String rawName = path.substring(INCOMING_PATH_PREFIX.length());
+        if ("__config__".equals(rawName) || "__status__".equals(rawName) || "__commit__".equals(rawName)) {
+            return null;
+        }
+        String name = sanitizeIncomingFileName(rawName);
+        return TextUtils.isEmpty(name) ? null : name;
+    }
+
+    private static boolean awaitIncomingUriReady(Uri uri) {
+        String name = extractIncomingName(uri);
+        if (name == null) {
+            return uri != null;
+        }
+        if (isMainThread()) {
+            return sStagingRegistry.getState(name) != PendingStagingRegistry.State.FAILED;
+        }
+        return sStagingRegistry.awaitReady(name, STAGING_WAIT_TIMEOUT_MS);
+    }
+
+    private static String resolveStagingMime(Uri uri, String fallbackMime) {
+        String name = extractIncomingName(uri);
+        if (name != null) {
+            String resolved = sStagingRegistry.getResolvedMime(name);
+            if (!TextUtils.isEmpty(resolved)) {
+                return resolved;
+            }
+        }
+        return fallbackMime;
+    }
+
+    private static boolean isIncomingStagingPending(Uri uri) {
+        String name = extractIncomingName(uri);
+        return name != null && sStagingRegistry.getState(name) == PendingStagingRegistry.State.PENDING;
+    }
+
+    private static boolean isIncomingStagingFailed(Uri uri) {
+        String name = extractIncomingName(uri);
+        return name != null && sStagingRegistry.getState(name) == PendingStagingRegistry.State.FAILED;
     }
 
     private static ExecutorService previewExecutor(String name) {
@@ -441,15 +496,26 @@ public final class PortalSystemUiModule {
             File target = new File(dir, name);
             boolean wantsWrite = mode != null && mode.indexOf('w') >= 0;
             if (wantsWrite) {
+                boolean isStaging = "1".equals(uri.getQueryParameter("staging"));
+                File openTarget = isStaging ? new File(dir, name + STAGING_PART_SUFFIX) : target;
+                if (isStaging) {
+                    int callerUid = android.os.Binder.getCallingUid();
+                    if (!sStagingRegistry.markWritingStarted(name, callerUid)) {
+                        throw new java.io.FileNotFoundException("Staging rejected for " + uri);
+                    }
+                }
                 int flags = android.os.ParcelFileDescriptor.MODE_WRITE_ONLY
                         | android.os.ParcelFileDescriptor.MODE_CREATE
                         | android.os.ParcelFileDescriptor.MODE_TRUNCATE;
-                android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(target, flags);
+                android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(openTarget, flags);
                 // No blanket pre-grant: the file is handed to exactly one app at
                 // drop time (dispatchImageShare), and the chooser flow grants on
                 // its own branch (dispatchSystemShare).
-                pruneIncomingCache(dir, target);
+                pruneIncomingCache(dir, openTarget);
                 return pfd;
+            }
+            if (!isMainThread() && !sStagingRegistry.awaitReady(name, STAGING_WAIT_TIMEOUT_MS)) {
+                throw new java.io.FileNotFoundException("Staging timed out or failed: " + uri);
             }
             if (!target.isFile()) {
                 throw new java.io.FileNotFoundException("Not found: " + uri);
@@ -491,7 +557,27 @@ public final class PortalSystemUiModule {
                 mc.setExtras(buildStatusBundle(ctx));
                 return mc;
             }
+            if ("__commit__".equals(rawName)) {
+                String targetRawName = uri.getQueryParameter("name");
+                String targetName = sanitizeIncomingFileName(targetRawName);
+                boolean ok = "1".equals(uri.getQueryParameter("ok"))
+                        || "true".equalsIgnoreCase(uri.getQueryParameter("ok"));
+                String mime = uri.getQueryParameter("mime");
+                int callerUid = android.os.Binder.getCallingUid();
+                File dir = getIncomingDir(ctx);
+                File partFile = new File(dir, targetName + STAGING_PART_SUFFIX);
+                File finalFile = new File(dir, targetName);
+                boolean committed = ok
+                        ? sStagingRegistry.commitFile(targetName, callerUid, partFile, finalFile, mime)
+                        : sStagingRegistry.fail(targetName, callerUid, partFile);
+                android.database.MatrixCursor mc = new android.database.MatrixCursor(new String[]{"ok"}, 1);
+                mc.addRow(new Object[]{committed ? 1 : 0});
+                return mc;
+            }
             String name = sanitizeIncomingFileName(rawName);
+            if (!isMainThread()) {
+                sStagingRegistry.awaitReady(name, STAGING_WAIT_TIMEOUT_MS);
+            }
             File file = new File(getIncomingDir(ctx), name);
             String[] cols = projection != null ? projection : new String[]{
                     android.provider.OpenableColumns.DISPLAY_NAME,
@@ -538,7 +624,16 @@ public final class PortalSystemUiModule {
                 return "application/octet-stream";
             }
             String rawName = path.substring(INCOMING_PATH_PREFIX.length());
-            File file = new File(getIncomingDir(ctx), sanitizeIncomingFileName(rawName));
+            String name = sanitizeIncomingFileName(rawName);
+            if (!"__config__".equals(rawName) && !"__status__".equals(rawName)
+                    && !"__commit__".equals(rawName) && !isMainThread()) {
+                sStagingRegistry.awaitReady(name, STAGING_WAIT_TIMEOUT_MS);
+            }
+            String stagedMime = sStagingRegistry.getResolvedMime(name);
+            if (!TextUtils.isEmpty(stagedMime)) {
+                return stagedMime;
+            }
+            File file = new File(getIncomingDir(ctx), name);
             return sniffIncomingMime(file);
         }
         return chain.proceed();
@@ -591,6 +686,7 @@ public final class PortalSystemUiModule {
         List<File> survivors = new ArrayList<>(files.length);
         for (File file : files) {
             if (!file.isFile()) continue;
+            if (sStagingRegistry.isProtectedPartFile(file, 60_000L, System.currentTimeMillis())) continue;
             if (file.equals(keep)) {
                 survivors.add(file);
                 continue;
@@ -903,6 +999,11 @@ public final class PortalSystemUiModule {
 
         private final ExecutorService mQrExecutor = previewExecutor("hyperportal-qr");
         private final ExecutorService mImageExecutor = previewExecutor("hyperportal-image");
+        private final ExecutorService mDropExecutor = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "hyperportal-drop");
+            thread.setDaemon(true);
+            return thread;
+        });
         private volatile int mQrSessionId = 0;
         private String mDetectedQrContent = null;
         private TransferDockController mTransferDockController;
@@ -982,6 +1083,7 @@ public final class PortalSystemUiModule {
             mPayloadAvailable = false;
             mQrExecutor.shutdownNow();
             mImageExecutor.shutdownNow();
+            mDropExecutor.shutdownNow();
             if (mOcrRequest != null) mOcrRequest.cancel();
             if (mTransferDockController != null) mTransferDockController.dispose();
             if (mTransferDockIsland != null) mTransferDockIsland.dispose();
@@ -1363,11 +1465,8 @@ public final class PortalSystemUiModule {
                     return;
                 }
                 if (entry.kind == ShareTargetEntry.KIND_SYSTEM_SHARE) {
-                    Uri shareUri = uri;
-                    if (shareUri == null && bmp != null) {
-                        shareUri = stageBitmapInPortal(ctx, bmp, "shared_");
-                    }
-                    dispatchSystemShare(ctx, shareUri, text, imageMime);
+                    dispatchWithPreparedMedia(ctx, uri, bmp, imageMime, (shareUri, resolvedMime) ->
+                            dispatchSystemShare(ctx, shareUri, text, resolvedMime));
                     return;
                 }
 
@@ -1377,17 +1476,16 @@ public final class PortalSystemUiModule {
                 }
 
                 if (uri != null || bmp != null) {
-                    Uri shareUri = uri;
-                    if (shareUri == null) {
-                        shareUri = stageBitmapInPortal(ctx, bmp, "shared_");
-                    }
-                    if (shareUri == null) {
-                        Log.w(TAG, "image staging failed target=" + entry.packageName);
-                        toast("图片准备失败");
-                        return;
-                    }
-                    dispatchImageShare(ctx, entry.packageName, entry.activityName, shareUri, text, imageMime);
-                    toast("已发送至 " + entry.label);
+                    dispatchWithPreparedMedia(ctx, uri, bmp, imageMime, (shareUri, resolvedMime) -> {
+                        if (shareUri == null) {
+                            Log.w(TAG, "image staging failed target=" + entry.packageName);
+                            toast("图片准备失败");
+                            return;
+                        }
+                        dispatchImageShare(ctx, entry.packageName, entry.activityName,
+                                shareUri, text, resolvedMime);
+                        toast("已发送至 " + entry.label);
+                    });
                     return;
                 }
                 if (!TextUtils.isEmpty(text)) {
@@ -1567,7 +1665,7 @@ public final class PortalSystemUiModule {
                 boolean handedOff = false;
                 try {
                     Bitmap source = null;
-                    if (uri != null) {
+                    if (uri != null && awaitIncomingUriReady(uri)) {
                         try {
                             source = BoundedBitmapDecoder.decode(ctx, uri, 4096, 4L * 1024 * 1024);
                             owned = source;
@@ -1641,14 +1739,31 @@ public final class PortalSystemUiModule {
         }
 
         private void copyImageToClipboard(Context ctx, Bitmap bmp, Uri uri, String imageMime) {
+            if (isIncomingStagingPending(uri) || (isIncomingStagingFailed(uri) && bmp != null)
+                    || (uri == null && bmp != null)) {
+                executeDropTask(() -> {
+                    Uri resolved = (uri != null && awaitIncomingUriReady(uri)) ? uri : null;
+                    String resolvedMime = resolved != null
+                            ? resolveStagingMime(resolved, imageMime)
+                            : imageMime;
+                    if (resolved == null && bmp != null) {
+                        resolved = saveBitmapToCache(ctx, bmp);
+                        resolvedMime = "image/png";
+                    }
+                    final Uri finalUri = resolved;
+                    final String finalMime = resolvedMime;
+                    sHandler.post(() -> applyClipboardUri(ctx, finalUri, finalMime));
+                });
+                return;
+            }
+            applyClipboardUri(ctx, uri, resolveStagingMime(uri, imageMime));
+        }
+
+        private void applyClipboardUri(Context ctx, Uri targetUri, String imageMime) {
             try {
                 ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
-                Uri targetUri = uri;
-                if (targetUri == null && bmp != null) {
-                    targetUri = saveBitmapToCache(ctx, bmp);
-                }
                 boolean isImage = TextUtils.isEmpty(imageMime) || imageMime.startsWith("image/");
-                if (targetUri != null) {
+                if (targetUri != null && cm != null) {
                     ClipData clip = ClipData.newUri(ctx.getContentResolver(), isImage ? "image" : "file", targetUri);
                     cm.setPrimaryClip(clip);
                     toast((isImage ? "图片" : "文件") + "已复制到剪贴板");
@@ -1798,17 +1913,19 @@ public final class PortalSystemUiModule {
                 try {
                     TransferDockManager mgr = TransferDockManager.getInstance(ctx);
                     TransferDockItem item = null;
-                    if (uri != null) {
+                    if (uri != null && awaitIncomingUriReady(uri)) {
                         // Prefer the staged original over the 360px preview
                         // bitmap: this keeps full resolution and preserves
                         // animated GIF / video files instead of a still frame.
+                        String resolvedMime = resolveStagingMime(uri, mime);
                         String displayName = !TextUtils.isEmpty(fileName)
                                 ? fileName
                                 : (!TextUtils.isEmpty(text) && text.contains(".") ? text : "文件");
-                        item = mgr.saveFile(uri, mime, displayName, "dragshare");
-                    } else if (bmp != null) {
+                        item = mgr.saveFile(uri, resolvedMime, displayName, "dragshare");
+                    }
+                    if (item == null && bmp != null) {
                         item = mgr.saveBitmap(bmp, "dragshare");
-                    } else if (!TextUtils.isEmpty(text)) {
+                    } else if (item == null && !TextUtils.isEmpty(text)) {
                         item = mgr.saveText(text, "dragshare");
                     }
                     final TransferDockItem result = item;
@@ -1864,6 +1981,27 @@ public final class PortalSystemUiModule {
                 values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
                 values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
                 Uri baseUri;
+                Uri effectiveUri = uri;
+                if (effectiveUri != null && !awaitIncomingUriReady(effectiveUri)) {
+                    effectiveUri = null;
+                }
+                if (effectiveUri != null) {
+                    String refinedMime = resolveStagingMime(effectiveUri, mimeType);
+                    if (!TextUtils.isEmpty(refinedMime)) {
+                        mimeType = refinedMime;
+                        isImage = mimeType.startsWith("image/");
+                        String refinedExt = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType);
+                        if (!TextUtils.isEmpty(refinedExt)) {
+                            extension = refinedExt;
+                            if (displayName.startsWith("HyperPortal_") && !displayName.endsWith("." + extension)) {
+                                int dot = displayName.lastIndexOf('.');
+                                displayName = (dot > 0 ? displayName.substring(0, dot) : displayName) + "." + extension;
+                                values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
+                            }
+                            values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+                        }
+                    }
+                }
                 if (Build.VERSION.SDK_INT >= 29) {
                     if (isImage) {
                         values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/HyperPortal");
@@ -1881,9 +2019,9 @@ public final class PortalSystemUiModule {
                     long bytesWritten = 0;
                     try (OutputStream os = ctx.getContentResolver().openOutputStream(inserted)) {
                         if (os != null) {
-                            if (uri != null) {
+                            if (effectiveUri != null) {
                                 // 1. Stream the original file directly with zero recompression!
-                                try (java.io.InputStream is = ctx.getContentResolver().openInputStream(uri)) {
+                                try (java.io.InputStream is = ctx.getContentResolver().openInputStream(effectiveUri)) {
                                     if (is != null) {
                                         byte[] buf = new byte[65536];
                                         int len;
@@ -2060,6 +2198,44 @@ public final class PortalSystemUiModule {
          * on com.android.systemui.fileprovider (which SystemUI owns and can grant),
          * falling back to ShareProxyActivity only for external provider URIs.
          */
+        private interface PreparedMediaCallback {
+            void onReady(Uri resolvedUri, String resolvedMime);
+        }
+
+        private boolean executeDropTask(Runnable task) {
+            if (sDisposed) return false;
+            try {
+                mDropExecutor.execute(() -> {
+                    if (!sDisposed) task.run();
+                });
+                return true;
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                return false;
+            }
+        }
+
+        private void dispatchWithPreparedMedia(
+                Context ctx, Uri uri, Bitmap bmp, String imageMime, PreparedMediaCallback callback) {
+            if (isIncomingStagingPending(uri) || (isIncomingStagingFailed(uri) && bmp != null)
+                    || (uri == null && bmp != null)) {
+                executeDropTask(() -> {
+                    Uri resolvedUri = (uri != null && awaitIncomingUriReady(uri)) ? uri : null;
+                    String resolvedMime = resolvedUri != null
+                            ? resolveStagingMime(resolvedUri, imageMime)
+                            : imageMime;
+                    if (resolvedUri == null && bmp != null) {
+                        resolvedUri = stageBitmapInPortal(ctx, bmp, "shared_");
+                        resolvedMime = "image/png";
+                    }
+                    final Uri finalUri = resolvedUri;
+                    final String finalMime = resolvedMime;
+                    sHandler.post(() -> callback.onReady(finalUri, finalMime));
+                });
+                return;
+            }
+            callback.onReady(isIncomingStagingFailed(uri) ? null : uri, resolveStagingMime(uri, imageMime));
+        }
+
         private void dispatchImageShare(Context ctx, String targetPkg,
                                         String targetActivity, Uri uri, String text, String imageMime) {
             try {
@@ -2749,6 +2925,13 @@ public final class PortalSystemUiModule {
                 }
                 mDragSourceUri = mImageUri;
                 mImageMime = intent.getStringExtra("imageMimeType");
+                boolean stagingPending = intent.getBooleanExtra("stagingPending", false);
+                if (stagingPending && mImageUri != null) {
+                    String stagingName = extractIncomingName(mImageUri);
+                    if (stagingName != null) {
+                        sStagingRegistry.registerPending(stagingName, -1);
+                    }
+                }
                 Log.i(TAG, "ACTION_SHOW text=" + (mText == null ? "null" : mText.length())
                         + " bitmap=" + (mBitmap == null ? "null" : mBitmap.getWidth() + "x" + mBitmap.getHeight())
                         + " uri=" + mImageUri + " url=" + mImageUrl + " mime=" + mImageMime);
