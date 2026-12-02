@@ -3,7 +3,6 @@ package com.github.leaf.hyperportal.transferdock;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
-import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -112,34 +111,49 @@ public class TransferDockPanel extends FrameLayout {
     }
 
     /**
-     * Underdamped spring curve (zeta=0.78, wn=11.0): punchy expansion with ~2% breath,
-     * settling cleanly to 1.0 without exiting the padded envelope window.
+     * HyperOS Folme SpringOperator closed-form evaluation:
+     * wn = 2*pi / response, underdamped when damping < 1.0, critically damped when >= 1.0.
+     *
+     * Matches MIUI SecurityCenter SidebarAnimUtils (o(true)):
+     * - Open bounds:  damping = 0.91f, response = 0.445s (~0.1% ultra-soft cushion, ~520ms settle)
+     * - Open content: damping = 1.00f, response = 0.424s (critically damped, zero bounce)
+     * - Open surface: 200ms decelerate quad
+     * - Open alpha:   300ms linear (box_alpha)
+     * - Close bounds: damping = 0.92f, response = 0.325s (silky cushioned collapse, ~360ms settle)
      */
-    private static final class SpringMorphInterpolator implements TimeInterpolator {
-        private static final float ZETA = 0.78f;
-        private static final float WN = 11.0f;
-        private static final float WD = (float) (WN * Math.sqrt(1.0 - ZETA * ZETA));
-        private static final float END_RAW = evalRaw(1.0f);
-
-        private static float evalRaw(float t) {
-            double exp = Math.exp(-ZETA * WN * t);
-            double osc = Math.cos(WD * t) + (ZETA * WN / WD) * Math.sin(WD * t);
+    private static float evalFolmeSpring(float damping, float responseSec, float elapsedSec) {
+        if (elapsedSec <= 0f) return 0f;
+        double wn = (2.0 * Math.PI) / responseSec;
+        if (damping < 1.0f) {
+            double wd = wn * Math.sqrt(1.0 - damping * damping);
+            double exp = Math.exp(-damping * wn * elapsedSec);
+            double osc = Math.cos(wd * elapsedSec) + (damping * wn / wd) * Math.sin(wd * elapsedSec);
             return (float) (1.0 - exp * osc);
+        } else {
+            double exp = Math.exp(-wn * elapsedSec);
+            return (float) (1.0 - exp * (1.0 + wn * elapsedSec));
         }
+    }
 
-        @Override
-        public float getInterpolation(float input) {
-            if (input <= 0f) return 0f;
-            if (input >= 1f) return 1f;
-            return evalRaw(input) + (1f - END_RAW) * input;
-        }
+    private static float evalNormalizedSpring(float damping, float responseSec, float elapsedMs, float totalMs) {
+        if (elapsedMs <= 0f) return 0f;
+        if (elapsedMs >= totalMs) return 1f;
+        float endVal = evalFolmeSpring(damping, responseSec, totalMs / 1000f);
+        float raw = evalFolmeSpring(damping, responseSec, elapsedMs / 1000f);
+        return raw + (1f - endVal) * (elapsedMs / totalMs);
+    }
+
+    private static float decelerateQuad(float t) {
+        float c = clamp01(t);
+        return 1f - (1f - c) * (1f - c);
     }
 
     private static final PathInterpolator sEaseInterpolator =
             new PathInterpolator(0.3f, 0.0f, 0.1f, 1.0f);
     private static final PathInterpolator sCollapseInterpolator =
             new PathInterpolator(0.22f, 0.0f, 0.0f, 1.0f);
-    private static final TimeInterpolator sSpringInterpolator = new SpringMorphInterpolator();
+    private static final android.view.animation.LinearInterpolator sLinearInterpolator =
+            new android.view.animation.LinearInterpolator();
 
     private static final int PANEL_WIDTH_DP = 146;
     private static final int PANEL_HEIGHT_DP = 578;
@@ -149,8 +163,16 @@ public class TransferDockPanel extends FrameLayout {
     private static final int CARD_HEIGHT_DP = 84;
     private static final int CARD_RADIUS_DP = 17;
     private static final int PANEL_RADIUS_DP = 20;
-    private static final long OPEN_MORPH_DURATION_MS = 320;
-    private static final long CLOSE_MORPH_DURATION_MS = 220;
+    private static final long OPEN_MORPH_DURATION_MS = 520;
+    private static final long CLOSE_MORPH_DURATION_MS = 360;
+    private static final float OPEN_BOUNDS_DAMPING = 0.91f;
+    private static final float OPEN_BOUNDS_RESPONSE = 0.445f;
+    private static final float OPEN_CONTENT_DAMPING = 1.00f;
+    private static final float OPEN_CONTENT_RESPONSE = 0.424f;
+    private static final float CLOSE_BOUNDS_DAMPING = 0.92f;
+    private static final float CLOSE_BOUNDS_RESPONSE = 0.325f;
+    private static final float CLOSE_CONTENT_DAMPING = 1.00f;
+    private static final float CLOSE_CONTENT_RESPONSE = 0.400f;
 
     // The panel window slides ~110dp while yielding, so any threshold tied to
     // its frame is a moving reference.  Make-way decisions instead use the
@@ -1245,7 +1267,7 @@ public class TransferDockPanel extends FrameLayout {
         final float endRadius = dp(PANEL_RADIUS_DP);
         final int endColor = mTheme.panelFill;
         final boolean wideOrigin = (startRight - startLeft) >= getPanelWidthPx() * 0.5f;
-        final float baseScale = interrupted ? startContentScale : (wideOrigin ? 0.92f : 0.84f);
+        final float baseScale = interrupted ? startContentScale : (wideOrigin ? 0.94f : 0.86f);
         final float baseAlpha = interrupted ? startContentAlpha : 0f;
 
         mIsMorphing = true;
@@ -1253,25 +1275,33 @@ public class TransferDockPanel extends FrameLayout {
                 startLeft, startTop, startRight, startBottom,
                 startRadius, startColor, wideOrigin ? 0.6f : 0f, baseAlpha, baseScale);
 
-        mAnim = ValueAnimator.ofFloat(0f, 1f);
+        mAnim = ValueAnimator.ofFloat(0f, (float) OPEN_MORPH_DURATION_MS);
         mAnim.setDuration(OPEN_MORPH_DURATION_MS);
-        mAnim.setInterpolator(sSpringInterpolator);
+        mAnim.setInterpolator(sLinearInterpolator);
         mAnim.addUpdateListener(animation -> {
-            float frac = (Float) animation.getAnimatedValue();
-            float clamped = clamp01(frac);
-            float l = lerp(startLeft, mRestLeft, frac);
-            float t = lerp(startTop, mRestTop, frac);
-            float r = lerp(startRight, mRestRight, frac);
-            float b = lerp(startBottom, mRestBottom, frac);
-            float rad = Math.max(0f, lerp(startRadius, endRadius, frac));
-            int col = blendColor(startColor, endColor, clamped);
+            float elapsedMs = (Float) animation.getAnimatedValue();
+            float geomFrac = evalNormalizedSpring(
+                    OPEN_BOUNDS_DAMPING, OPEN_BOUNDS_RESPONSE, elapsedMs, OPEN_MORPH_DURATION_MS);
+            float l = lerp(startLeft, mRestLeft, geomFrac);
+            float t = lerp(startTop, mRestTop, geomFrac);
+            float r = lerp(startRight, mRestRight, geomFrac);
+            float b = lerp(startBottom, mRestBottom, geomFrac);
+            float rad = Math.max(0f, lerp(startRadius, endRadius, geomFrac));
 
-            float revealStart = wideOrigin ? 0.10f : 0.22f;
-            float revealSpan = wideOrigin ? 0.50f : 0.55f;
-            float revealed = clamp01((clamped - revealStart) / revealSpan);
-            float contentAlpha = interrupted ? lerp(baseAlpha, 1.0f, clamped) : revealed;
-            float contentScale = lerp(baseScale, 1.0f, Math.min(1.02f, Math.max(0f, frac)));
-            float blurProgress = wideOrigin ? lerp(0.6f, 1.0f, clamped) : clamped;
+            // Container color & blur follow HyperOS N(200) fast ease-out.
+            float surfaceFrac = decelerateQuad(elapsedMs / 220f);
+            int col = blendColor(startColor, endColor, surfaceFrac);
+            float blurProgress = wideOrigin ? lerp(0.6f, 1.0f, surfaceFrac) : surfaceFrac;
+
+            // Inner content scale is critically damped (1.0, 0.424s) with zero bounce;
+            // inner alpha fades linearly over ~280-300ms after the bar begins opening.
+            float scaleFrac = evalNormalizedSpring(
+                    OPEN_CONTENT_DAMPING, OPEN_CONTENT_RESPONSE, elapsedMs, OPEN_MORPH_DURATION_MS);
+            float contentScale = lerp(baseScale, 1.0f, scaleFrac);
+            float alphaStartMs = wideOrigin ? 0f : 35f;
+            float alphaSpanMs = wideOrigin ? 240f : 265f;
+            float revealed = clamp01((elapsedMs - alphaStartMs) / alphaSpanMs);
+            float contentAlpha = interrupted ? lerp(baseAlpha, 1.0f, clamp01(elapsedMs / 240f)) : revealed;
 
             applyMorphFrame(l, t, r, b, rad, col, blurProgress, contentAlpha, contentScale);
         });
@@ -1373,21 +1403,27 @@ public class TransferDockPanel extends FrameLayout {
         final int targetColor = target.useCustomColor ? target.fillColor : mTheme.panelFill;
 
         mIsMorphing = true;
-        mAnim = ValueAnimator.ofFloat(0f, 1f);
+        mAnim = ValueAnimator.ofFloat(0f, (float) CLOSE_MORPH_DURATION_MS);
         mAnim.setDuration(CLOSE_MORPH_DURATION_MS);
-        mAnim.setInterpolator(sCollapseInterpolator);
+        mAnim.setInterpolator(sLinearInterpolator);
         mAnim.addUpdateListener(animation -> {
-            float frac = (Float) animation.getAnimatedValue();
-            float l = lerp(startLeft, target.left, frac);
-            float t = lerp(startTop, target.top, frac);
-            float r = lerp(startRight, target.right, frac);
-            float b = lerp(startBottom, target.bottom, frac);
-            float rad = Math.max(0f, lerp(startRadius, target.radius, frac));
-            int col = blendColor(startColor, targetColor, frac);
+            float elapsedMs = (Float) animation.getAnimatedValue();
+            float geomFrac = clamp01(evalNormalizedSpring(
+                    CLOSE_BOUNDS_DAMPING, CLOSE_BOUNDS_RESPONSE, elapsedMs, CLOSE_MORPH_DURATION_MS));
+            float l = lerp(startLeft, target.left, geomFrac);
+            float t = lerp(startTop, target.top, geomFrac);
+            float r = lerp(startRight, target.right, geomFrac);
+            float b = lerp(startBottom, target.bottom, geomFrac);
+            float rad = Math.max(0f, lerp(startRadius, target.radius, geomFrac));
 
-            float contentAlpha = startContentAlpha * (1.0f - clamp01(frac / 0.45f));
-            float contentScale = lerp(startContentScale, 0.84f, frac);
-            float blurProgress = 1.0f - frac;
+            float surfaceFrac = clamp01(elapsedMs / 280f);
+            int col = blendColor(startColor, targetColor, surfaceFrac);
+            float blurProgress = 1.0f - surfaceFrac;
+
+            float scaleFrac = evalNormalizedSpring(
+                    CLOSE_CONTENT_DAMPING, CLOSE_CONTENT_RESPONSE, elapsedMs, CLOSE_MORPH_DURATION_MS);
+            float contentScale = lerp(startContentScale, 0.86f, scaleFrac);
+            float contentAlpha = startContentAlpha * (1.0f - clamp01(elapsedMs / 200f));
 
             applyMorphFrame(l, t, r, b, rad, col, blurProgress, contentAlpha, contentScale);
         });

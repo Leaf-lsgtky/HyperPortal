@@ -378,10 +378,10 @@ public class TransferDockController {
             mScrimView.setAlpha(0f);
             mWindowManager.addView(mScrimView, mScrimParams);
             mScrimAttached = true;
-            mScrimView.animate().alpha(1f).setDuration(260).start();
+            mScrimView.animate().alpha(1f).setDuration(300).start();
         } else {
             mScrimView.setVisibility(View.VISIBLE);
-            mScrimView.animate().alpha(1f).setDuration(160).start();
+            mScrimView.animate().alpha(1f).setDuration(220).start();
         }
     }
 
@@ -482,7 +482,7 @@ public class TransferDockController {
                     mScrimView.setVisibility(View.VISIBLE);
                     mScrimView.setBackgroundColor(TransferDockTheme.scrimColor(mContext));
                     mScrimView.animate().cancel();
-                    mScrimView.animate().alpha(1f).setDuration(200).start();
+                    mScrimView.animate().alpha(1f).setDuration(260).start();
                     if (mScrimParams != null) {
                         mScrimParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
                         try {
@@ -723,7 +723,7 @@ public class TransferDockController {
             if (mPanelAttached && mPanelView != null) {
                 if (mScrimView != null) {
                     mScrimView.animate().cancel();
-                    mScrimView.animate().alpha(0f).setDuration(220).start();
+                    mScrimView.animate().alpha(0f).setDuration(320).start();
                 }
                 mPanelView.dismissWithAnim();
             } else {
