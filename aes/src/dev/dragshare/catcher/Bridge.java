@@ -136,6 +136,10 @@ public final class Bridge {
     private static volatile String sTriggerPosition = "bottom";
     private static volatile int sLongPressDurationMs = 800;
     private static volatile int sTouchSlopDp = 24;
+    private static volatile boolean sImmediateDragShadow = false;
+    private static volatile boolean sLongPressHaptic = false;
+    private static volatile boolean sLeftDragCircle = false;
+    private static volatile int sHapticFiredGeneration = -1;
     // Centre of the drag circle: the finger position at the moment the long
     // press completed. Re-baselined there (not at ACTION_DOWN) so a drift
     // during the hold cannot shrink the "drag out to start" distance.
@@ -187,6 +191,8 @@ public final class Bridge {
                     && config.containsKey("landscape_trigger")
                     && config.containsKey("long_press_duration")
                     && config.containsKey("touch_slop")
+                    && config.containsKey("immediate_drag_shadow")
+                    && config.containsKey("long_press_haptic")
                     && config.containsKey("gesture_blacklist");
             sLastConfigCheckTime = complete ? SystemClock.uptimeMillis() : 0;
             ensureConfig(context);
@@ -280,7 +286,9 @@ public final class Bridge {
                     // SystemUI serves a complete bundle of defaults even when its
                     // cache has never been populated. config_ready=false means
                     // "these are not the user's settings"; never apply them.
-                    if (sysUiConfig != null && sysUiConfig.getBoolean("config_ready", false)) {
+                    if (sysUiConfig != null && sysUiConfig.getBoolean("config_ready", false)
+                            && sysUiConfig.containsKey("immediate_drag_shadow")
+                            && sysUiConfig.containsKey("long_press_haptic")) {
                         res = sysUiConfig;
                         authoritative = true;
                     }
@@ -339,6 +347,12 @@ public final class Bridge {
         if (config.containsKey("landscape_trigger")) sLandscapeTrigger = config.getBoolean("landscape_trigger", false);
         if (config.containsKey("long_press_duration")) sLongPressDurationMs = config.getInt("long_press_duration", 800);
         if (config.containsKey("touch_slop")) sTouchSlopDp = config.getInt("touch_slop", 24);
+        if (config.containsKey("immediate_drag_shadow")) {
+            sImmediateDragShadow = config.getBoolean("immediate_drag_shadow", false);
+        }
+        if (config.containsKey("long_press_haptic")) {
+            sLongPressHaptic = config.getBoolean("long_press_haptic", false);
+        }
         int thresholdPct = config.getInt("trigger_threshold", -1);
         if (thresholdPct >= 50 && thresholdPct <= 95) sTriggerThreshold = thresholdPct / 100.0f;
         String pos = config.getString("trigger_position");
@@ -680,6 +694,8 @@ public final class Bridge {
                     sLastTouchAt = SystemClock.uptimeMillis();
                     sDownAt = sLastTouchAt;
                     sMovedSinceDown = false;
+                    sLeftDragCircle = false;
+                    sHapticFiredGeneration = -1;
                     sScrollTouchSlopPx = appContext != null
                             ? ViewConfiguration.get(appContext).getScaledTouchSlop() : 8;
                     sLongPressGate.reset(rawX, rawY, sScrollTouchSlopPx);
@@ -1140,6 +1156,59 @@ public final class Bridge {
         return allowed;
     }
 
+    private static void performRecognitionHaptic(View view) {
+        if (!sLongPressHaptic || sHapticFiredGeneration == sGestureGeneration) {
+            return;
+        }
+        sHapticFiredGeneration = sGestureGeneration;
+        try {
+            View host = null;
+            if (view != null && view.isAttachedToWindow()) {
+                host = view;
+            } else if (view != null) {
+                View root = view.getRootView();
+                if (root != null && root.isAttachedToWindow()) {
+                    host = root;
+                }
+            }
+            if (host == null) {
+                View fallback = sLastTouchView;
+                if (fallback != null && fallback.isAttachedToWindow()) {
+                    host = fallback;
+                } else if (fallback != null) {
+                    View root = fallback.getRootView();
+                    if (root != null && root.isAttachedToWindow()) {
+                        host = root;
+                    }
+                }
+            }
+            if (host != null) {
+                host.performHapticFeedback(
+                        HapticFeedbackConstants.CLOCK_TICK,
+                        HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void onRecognitionSucceeded(View target, Bundle payload, Object content) {
+        performRecognitionHaptic(target);
+        sDragOriginX = getTouchRawX();
+        sDragOriginY = getTouchRawY();
+        if (CaptureTiming.shouldStartDragImmediately(sImmediateDragShadow, sMovedSinceDown)) {
+            sPendingPayload = null;
+            sPendingContent = null;
+            sGestureState.set(STATE_DRAGGING);
+            forwardToPortal(payload, content, true);
+        } else {
+            sPendingPayload = payload;
+            sPendingContent = content;
+            sPendingGeneration = sGestureGeneration;
+            sGestureState.set(STATE_IDLE);
+            forwardToPortal(payload, content, false);
+        }
+    }
+
     /**
      * Unified AES long-press handler replacing Interceptor.l's tree-walk + ViewContentFetcher loop (B3).
      * Runs once with Stage-1 anchor & drift recovery and respects sLongPressDurationMs.
@@ -1211,17 +1280,7 @@ public final class Bridge {
                     + " bitmap=" + describeBitmap(content)
                     + " took=" + (SystemClock.uptimeMillis() - startedAt) + "ms");
             dismissTextSelectionUi(touchTarget);
-            if (sMovedSinceDown) {
-                sGestureState.set(STATE_DRAGGING);
-                forwardToPortal(content, null, true);
-            } else {
-                sDragOriginX = getTouchRawX();
-                sDragOriginY = getTouchRawY();
-                sPendingPayload = content;
-                sPendingContent = null;
-                sGestureState.set(STATE_IDLE);
-                forwardToPortal(content, null, false);
-            }
+            onRecognitionSucceeded(touchTarget, content, null);
             return true;
         } catch (Throwable throwable) {
             Log.w(TAG, "handleAesLongPress failed", throwable);
@@ -1298,22 +1357,7 @@ public final class Bridge {
             // leaves its two green handle popups behind even if the drag never
             // reaches startSystemDrag().
             dismissTextSelectionUi(touchTarget);
-            if (sMovedSinceDown) {
-                sGestureState.set(STATE_DRAGGING);
-                forwardToPortal(content, null, true);
-            } else {
-                // Long press completed here: this is the centre of the drag
-                // circle the user has to pull out of.
-                sDragOriginX = getTouchRawX();
-                sDragOriginY = getTouchRawY();
-                sPendingPayload = content;
-                sPendingContent = null;
-                sGestureState.set(STATE_IDLE);
-                // Preview only: do not stage the image or start a system drag
-                // until the finger actually moves. Staging here used to create
-                // a second MediaStore copy for every stationary long-press.
-                forwardToPortal(content, null, false);
-            }
+            onRecognitionSucceeded(touchTarget, content, null);
         } catch (Throwable throwable) {
             Log.w(TAG, "onCustomLongPressTriggered failed", throwable);
             sGestureState.set(STATE_PROCESSED);
@@ -2139,19 +2183,8 @@ public final class Bridge {
             }
             dismissTextSelectionUi(webView);
             Log.i(TAG, "async webview ready -> delivering catchType=" + bundle.getInt("catchType", 0)
-                    + " moved=" + sMovedSinceDown);
-            if (sMovedSinceDown) {
-                sGestureState.set(STATE_DRAGGING);
-                forwardToPortal(bundle, null, true);
-            } else {
-                sDragOriginX = getTouchRawX();
-                sDragOriginY = getTouchRawY();
-                sPendingPayload = bundle;
-                sPendingContent = null;
-                sPendingGeneration = sGestureGeneration;
-                sGestureState.set(STATE_IDLE);
-                forwardToPortal(bundle, null, false);
-            }
+                    + " moved=" + sMovedSinceDown + " immediate=" + sImmediateDragShadow);
+            onRecognitionSucceeded(webView, bundle, null);
         } catch (Throwable throwable) {
             Log.w(TAG, "onWebCacheReady failed", throwable);
         }
@@ -8285,18 +8318,11 @@ public final class Bridge {
                     payload.putString("coordinate", (String) coordinate);
                 }
                 // AES has already completed its long-press and extraction
-                // pipeline. Do NOT mark the gesture as moved: a stationary
-                // long-press must still reach the app (Weibo multi-select
-                // etc.). The system drag starts later, once the finger leaves
-                // the drag circle, by ping().
-                sDragOriginX = getTouchRawX();
-                sDragOriginY = getTouchRawY();
-                sPendingPayload = payload;
-                sPendingContent = content;
-                sPendingGeneration = sGestureGeneration;
+                // pipeline. By default keep preview only until leaving the drag circle,
+                // unless "immediate drag shadow" is enabled.
                 dismissTextSelectionUi(sLastTouchView);
-                Log.i(TAG, "long press preview only; drag waits for real move");
-                forwardToPortal(payload, content, false);
+                Log.i(TAG, "deliverContent ready immediate=" + sImmediateDragShadow);
+                onRecognitionSucceeded(sLastTouchView, payload, content);
             }
         } catch (Throwable throwable) {
             Log.w(TAG, "deliverContent failed", throwable);
@@ -10201,7 +10227,12 @@ public final class Bridge {
         }
         float density = view.getResources().getDisplayMetrics().density;
         float radius = Math.max(8f, sTouchSlopDp * density);
-        boolean dim = Math.hypot(screenX - sDragOriginX, screenY - sDragOriginY) < radius;
+        boolean insideCircle = Math.hypot(screenX - sDragOriginX, screenY - sDragOriginY) < radius;
+        if (!insideCircle) {
+            sLeftDragCircle = true;
+        }
+        boolean dim = CaptureTiming.shouldDimShadow(
+                sImmediateDragShadow, sLeftDragCircle, insideCircle);
         if (dim == sShadowDim) {
             return;
         }
@@ -10320,7 +10351,7 @@ public final class Bridge {
             if (TextUtils.isEmpty(text) && bitmap == null && imageUri == null) {
                 return false;
             }
-            if (!sMovedSinceDown) {
+            if (!CaptureTiming.shouldStartDragImmediately(sImmediateDragShadow, sMovedSinceDown)) {
                 Log.i(TAG, "system drag skipped: stationary long press");
                 return false;
             }
@@ -10522,6 +10553,7 @@ public final class Bridge {
             sActiveShadowSquare = false;
             sShadowMorphProgress = 0f;
             sShadowDim = false;
+            sLeftDragCircle = !sImmediateDragShadow || sMovedSinceDown;
             cancelShadowMorphAnimator();
             boolean started = target.startDragAndDrop(clip, shadow, null,
                     View.DRAG_FLAG_GLOBAL | View.DRAG_FLAG_GLOBAL_URI_READ | View.DRAG_FLAG_GLOBAL_URI_WRITE);

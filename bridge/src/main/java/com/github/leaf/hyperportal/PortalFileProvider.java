@@ -51,6 +51,14 @@ public class PortalFileProvider extends ContentProvider {
             bundle.putInt("long_press_duration", cfg.getLongPressDuration());
             bundle.putBoolean("transfer_dock_island", cfg.getTransferDockIsland());
             bundle.putInt("touch_slop", cfg.getTouchSlop());
+            bundle.putBoolean(
+                    HyperPortalPreferences.KEY_IMMEDIATE_DRAG_SHADOW,
+                    cfg.getImmediateDragShadow()
+            );
+            bundle.putBoolean(
+                    HyperPortalPreferences.KEY_LONG_PRESS_HAPTIC,
+                    cfg.getLongPressHaptic()
+            );
             bundle.putBoolean("same_window_guard", cfg.getSameWindowGuard());
             bundle.putBoolean("coloros_consume_anim", cfg.getColorosConsumeAnim());
             bundle.putInt("trigger_threshold", cfg.getTriggerThreshold());

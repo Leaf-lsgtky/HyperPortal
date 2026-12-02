@@ -61,6 +61,12 @@ fun SettingsPage(bottomPadding: Dp) {
     var touchSlop by remember {
         mutableIntStateOf(HyperPortalPreferences.getConfig(context).touchSlop)
     }
+    var immediateDragShadow by remember {
+        mutableStateOf(HyperPortalPreferences.getConfig(context).immediateDragShadow)
+    }
+    var longPressHaptic by remember {
+        mutableStateOf(HyperPortalPreferences.getConfig(context).longPressHaptic)
+    }
     var sameWindowGuard by remember {
         mutableStateOf(HyperPortalPreferences.getConfig(context).sameWindowGuard)
     }
@@ -96,6 +102,8 @@ fun SettingsPage(bottomPadding: Dp) {
                 edgeScrollMargin = config.edgeScrollMargin
                 longPressDuration = config.longPressDuration
                 touchSlop = config.touchSlop
+                immediateDragShadow = config.immediateDragShadow
+                longPressHaptic = config.longPressHaptic
                 sameWindowGuard = config.sameWindowGuard
                 colorosConsumeAnim = config.colorosConsumeAnim
                 triggerThreshold = config.triggerThreshold
@@ -233,9 +241,39 @@ fun SettingsPage(bottomPadding: Dp) {
                         HyperPortalPreferences.setLongPressDuration(context, rounded)
                     },
                 )
+                SwitchPreference(
+                    title = stringResource(R.string.immediate_drag_shadow_title),
+                    summary = stringResource(
+                        if (immediateDragShadow) R.string.immediate_drag_shadow_summary_enabled
+                        else R.string.immediate_drag_shadow_summary_disabled,
+                    ),
+                    checked = immediateDragShadow,
+                    enabled = masterSwitch,
+                    onCheckedChange = { checked ->
+                        immediateDragShadow = checked
+                        HyperPortalPreferences.setImmediateDragShadow(context, checked)
+                    },
+                )
+                SwitchPreference(
+                    title = stringResource(R.string.long_press_haptic_title),
+                    summary = stringResource(
+                        if (longPressHaptic) R.string.long_press_haptic_summary_enabled
+                        else R.string.long_press_haptic_summary_disabled,
+                    ),
+                    checked = longPressHaptic,
+                    enabled = masterSwitch,
+                    onCheckedChange = { checked ->
+                        longPressHaptic = checked
+                        HyperPortalPreferences.setLongPressHaptic(context, checked)
+                    },
+                )
                 SliderPreference(
                     title = "拖拽半径",
-                    summary = "$touchSlop dp（圆心=长按成立的位置：圈内不出影子；拖出即起拖；拖回圈内松手=取消回弹）",
+                    summary = if (immediateDragShadow) {
+                        "$touchSlop dp（圆心=长按成立的位置：长按后直接出影；原地或拖回圈内松手=取消回弹）"
+                    } else {
+                        "$touchSlop dp（圆心=长按成立的位置：圈内不出影子；拖出即起拖；拖回圈内松手=取消回弹）"
+                    },
                     value = touchSlop.toFloat(),
                     valueRange = 8f..48f,
                     steps = 19, // 8..48 step 2

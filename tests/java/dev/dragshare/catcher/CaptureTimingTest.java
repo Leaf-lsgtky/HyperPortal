@@ -7,6 +7,7 @@ public final class CaptureTimingTest {
         testViewDriftCheck();
         testAnchorModeDecisions();
         testParseRuleRowForPackage();
+        testImmediateShadowAndDimPolicy();
         System.out.println("CaptureTimingTest PASSED");
     }
 
@@ -83,6 +84,28 @@ public final class CaptureTimingTest {
         assertEquals("EllipsizeLayout", fullRow[7], "col 7 uncle");
         assertEquals("", fullRow[8], "empty col 8");
         assertEquals("t", fullRow[9], "col 9 flags");
+    }
+
+    private static void testImmediateShadowAndDimPolicy() {
+        assertTrue(!CaptureTiming.shouldStartDragImmediately(false, false),
+                "default mode waits for drag circle exit");
+        assertTrue(CaptureTiming.shouldStartDragImmediately(false, true),
+                "default mode starts when moved outside circle");
+        assertTrue(CaptureTiming.shouldStartDragImmediately(true, false),
+                "immediate mode starts drag without movement");
+        assertTrue(CaptureTiming.shouldStartDragImmediately(true, true),
+                "immediate mode also starts when already moved");
+
+        assertTrue(CaptureTiming.shouldDimShadow(false, false, true),
+                "default mode dims whenever inside circle");
+        assertTrue(!CaptureTiming.shouldDimShadow(false, true, false),
+                "default mode vivid outside circle");
+        assertTrue(!CaptureTiming.shouldDimShadow(true, false, true),
+                "immediate mode starts vivid while still inside initial circle");
+        assertTrue(!CaptureTiming.shouldDimShadow(true, true, false),
+                "immediate mode vivid outside circle");
+        assertTrue(CaptureTiming.shouldDimShadow(true, true, true),
+                "immediate mode dims on re-entry after leaving circle");
     }
 
     private static void assertTrue(boolean cond, String msg) {

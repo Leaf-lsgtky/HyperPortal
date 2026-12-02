@@ -96,6 +96,10 @@ import io.github.libxposed.api.XposedModuleInterface;
 
 import static com.github.leaf.hyperportal.data.HyperPortalPreferences.DEFAULT_DRAG_GLOW_ENABLED;
 import static com.github.leaf.hyperportal.data.HyperPortalPreferences.KEY_DRAG_GLOW_ENABLED;
+import static com.github.leaf.hyperportal.data.HyperPortalPreferences.DEFAULT_IMMEDIATE_DRAG_SHADOW;
+import static com.github.leaf.hyperportal.data.HyperPortalPreferences.KEY_IMMEDIATE_DRAG_SHADOW;
+import static com.github.leaf.hyperportal.data.HyperPortalPreferences.DEFAULT_LONG_PRESS_HAPTIC;
+import static com.github.leaf.hyperportal.data.HyperPortalPreferences.KEY_LONG_PRESS_HAPTIC;
 import static com.github.leaf.hyperportal.data.HyperPortalPreferences.DEFAULT_ISLAND_HOVER_DURATION;
 import static com.github.leaf.hyperportal.data.HyperPortalPreferences.KEY_ISLAND_HOVER_DURATION;
 import static com.github.leaf.hyperportal.data.HyperPortalPreferences.normalizeIslandHoverDuration;
@@ -862,6 +866,10 @@ public final class PortalSystemUiModule {
             bundle.putBoolean("landscape_trigger", prefs.getBoolean("landscape_trigger", false));
             bundle.putInt("long_press_duration", prefs.getInt("long_press_duration", 800));
             bundle.putInt("touch_slop", prefs.getInt("touch_slop", 24));
+            bundle.putBoolean(KEY_IMMEDIATE_DRAG_SHADOW,
+                    prefs.getBoolean(KEY_IMMEDIATE_DRAG_SHADOW, DEFAULT_IMMEDIATE_DRAG_SHADOW));
+            bundle.putBoolean(KEY_LONG_PRESS_HAPTIC,
+                    prefs.getBoolean(KEY_LONG_PRESS_HAPTIC, DEFAULT_LONG_PRESS_HAPTIC));
             bundle.putBoolean("prefer_png_for_gif", prefs.getBoolean("prefer_png_for_gif", true));
             bundle.putBoolean("same_window_guard", prefs.getBoolean("same_window_guard", true));
             bundle.putBoolean("coloros_consume_anim", prefs.getBoolean("coloros_consume_anim", true));
@@ -1204,6 +1212,14 @@ public final class PortalSystemUiModule {
                 }
                 if (bundle.containsKey("touch_slop")) {
                     editor.putInt("touch_slop", bundle.getInt("touch_slop", 24));
+                }
+                if (bundle.containsKey(KEY_IMMEDIATE_DRAG_SHADOW)) {
+                    editor.putBoolean(KEY_IMMEDIATE_DRAG_SHADOW,
+                            bundle.getBoolean(KEY_IMMEDIATE_DRAG_SHADOW, DEFAULT_IMMEDIATE_DRAG_SHADOW));
+                }
+                if (bundle.containsKey(KEY_LONG_PRESS_HAPTIC)) {
+                    editor.putBoolean(KEY_LONG_PRESS_HAPTIC,
+                            bundle.getBoolean(KEY_LONG_PRESS_HAPTIC, DEFAULT_LONG_PRESS_HAPTIC));
                 }
                 if (bundle.containsKey("prefer_png_for_gif")) {
                     editor.putBoolean("prefer_png_for_gif", bundle.getBoolean("prefer_png_for_gif", true));

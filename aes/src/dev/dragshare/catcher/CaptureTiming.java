@@ -80,6 +80,25 @@ public final class CaptureTiming {
     }
 
     /**
+     * Returns true when a recognized long press should start system drag (and show the drag shadow)
+     * immediately without waiting for the pointer to leave the drag circle.
+     */
+    public static boolean shouldStartDragImmediately(
+            boolean immediateDragShadow, boolean movedSinceDown) {
+        return immediateDragShadow || movedSinceDown;
+    }
+
+    /**
+     * Determines whether the drag shadow should appear dimmed while inside the drag circle.
+     * When {@code immediateDragShadow} is enabled, the shadow starts vivid in place and only dims
+     * if the user leaves the circle and later brings it back inside to cancel.
+     */
+    public static boolean shouldDimShadow(
+            boolean immediateDragShadow, boolean leftDragCircle, boolean insideDragCircle) {
+        return insideDragCircle && (!immediateDragShadow || leftDragCircle);
+    }
+
+    /**
      * Zero-regex parser for {@link DragRules} rows matching a single {@code "<pkg>|"} prefix.
      * Returns a 10-element column array or {@code null} if {@code row} belongs to another package.
      */

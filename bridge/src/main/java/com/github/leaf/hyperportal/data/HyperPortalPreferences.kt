@@ -34,6 +34,12 @@ object HyperPortalPreferences {
     const val MIN_TOUCH_SLOP = 8
     const val MAX_TOUCH_SLOP = 48
 
+    const val KEY_IMMEDIATE_DRAG_SHADOW = "immediate_drag_shadow"
+    const val DEFAULT_IMMEDIATE_DRAG_SHADOW = false
+
+    const val KEY_LONG_PRESS_HAPTIC = "long_press_haptic"
+    const val DEFAULT_LONG_PRESS_HAPTIC = false
+
     /**
      * Drop guard: when a HyperPortal drag is released over the very window it
      * started from, end the drag as "not consumed" instead of letting the app
@@ -135,6 +141,8 @@ object HyperPortalPreferences {
         val edgeScrollMargin: Int,
         val longPressDuration: Int,
         val touchSlop: Int,
+        val immediateDragShadow: Boolean,
+        val longPressHaptic: Boolean,
         val sameWindowGuard: Boolean,
         val colorosConsumeAnim: Boolean,
         val triggerThreshold: Int,
@@ -184,6 +192,14 @@ object HyperPortalPreferences {
             edgeScrollMargin = prefs.getInt(KEY_EDGE_SCROLL_MARGIN, DEFAULT_EDGE_SCROLL_MARGIN),
             longPressDuration = prefs.getInt(KEY_LONG_PRESS_DURATION, DEFAULT_LONG_PRESS_DURATION),
             touchSlop = prefs.getInt(KEY_TOUCH_SLOP, DEFAULT_TOUCH_SLOP),
+            immediateDragShadow = prefs.getBoolean(
+                KEY_IMMEDIATE_DRAG_SHADOW,
+                DEFAULT_IMMEDIATE_DRAG_SHADOW,
+            ),
+            longPressHaptic = prefs.getBoolean(
+                KEY_LONG_PRESS_HAPTIC,
+                DEFAULT_LONG_PRESS_HAPTIC,
+            ),
             sameWindowGuard = prefs.getBoolean(KEY_SAME_WINDOW_GUARD, DEFAULT_SAME_WINDOW_GUARD),
             colorosConsumeAnim = prefs.getBoolean(KEY_COLOROS_CONSUME_ANIM, DEFAULT_COLOROS_CONSUME_ANIM),
             triggerThreshold = prefs.getInt(KEY_TRIGGER_THRESHOLD, DEFAULT_TRIGGER_THRESHOLD),
@@ -246,6 +262,16 @@ object HyperPortalPreferences {
     fun setTouchSlop(context: Context, slop: Int) {
         val clamped = slop.coerceIn(MIN_TOUCH_SLOP, MAX_TOUCH_SLOP)
         getPrefs(context).edit { putInt(KEY_TOUCH_SLOP, clamped) }
+        notifyChanged(context)
+    }
+
+    fun setImmediateDragShadow(context: Context, enabled: Boolean) {
+        getPrefs(context).edit { putBoolean(KEY_IMMEDIATE_DRAG_SHADOW, enabled) }
+        notifyChanged(context)
+    }
+
+    fun setLongPressHaptic(context: Context, enabled: Boolean) {
+        getPrefs(context).edit { putBoolean(KEY_LONG_PRESS_HAPTIC, enabled) }
         notifyChanged(context)
     }
 
@@ -443,6 +469,8 @@ object HyperPortalPreferences {
             intent.putExtra(KEY_EDGE_SCROLL_MARGIN, cfg.edgeScrollMargin)
             intent.putExtra(KEY_LONG_PRESS_DURATION, cfg.longPressDuration)
             intent.putExtra(KEY_TOUCH_SLOP, cfg.touchSlop)
+            intent.putExtra(KEY_IMMEDIATE_DRAG_SHADOW, cfg.immediateDragShadow)
+            intent.putExtra(KEY_LONG_PRESS_HAPTIC, cfg.longPressHaptic)
             intent.putExtra(KEY_SAME_WINDOW_GUARD, cfg.sameWindowGuard)
             intent.putExtra(KEY_COLOROS_CONSUME_ANIM, cfg.colorosConsumeAnim)
             intent.putExtra(KEY_TRIGGER_THRESHOLD, cfg.triggerThreshold)
