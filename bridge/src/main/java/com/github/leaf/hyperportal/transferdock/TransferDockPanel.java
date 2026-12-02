@@ -3,6 +3,7 @@ package com.github.leaf.hyperportal.transferdock;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
+import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -15,6 +16,8 @@ import android.graphics.Bitmap;
 import com.github.leaf.hyperportal.util.BoundedBitmapDecoder;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -31,7 +34,9 @@ import android.util.TypedValue;
 import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
@@ -77,8 +82,64 @@ public class TransferDockPanel extends FrameLayout {
         void onThemeChanged(boolean night);
     }
 
+    public interface CollapseTargetProvider {
+        @Nullable
+        MorphEndpoint getCollapseTarget();
+    }
+
+    /**
+     * Window-local bounds, corner radius, and fill color for container morphing.
+     */
+    public static final class MorphEndpoint {
+        public final float left;
+        public final float top;
+        public final float right;
+        public final float bottom;
+        public final float radius;
+        public final int fillColor;
+        public final boolean useCustomColor;
+
+        public MorphEndpoint(float left, float top, float right, float bottom,
+                             float radius, int fillColor, boolean useCustomColor) {
+            this.left = left;
+            this.top = top;
+            this.right = right;
+            this.bottom = bottom;
+            this.radius = radius;
+            this.fillColor = fillColor;
+            this.useCustomColor = useCustomColor;
+        }
+    }
+
+    /**
+     * Underdamped spring curve (zeta=0.78, wn=11.0): punchy expansion with ~2% breath,
+     * settling cleanly to 1.0 without exiting the padded envelope window.
+     */
+    private static final class SpringMorphInterpolator implements TimeInterpolator {
+        private static final float ZETA = 0.78f;
+        private static final float WN = 11.0f;
+        private static final float WD = (float) (WN * Math.sqrt(1.0 - ZETA * ZETA));
+        private static final float END_RAW = evalRaw(1.0f);
+
+        private static float evalRaw(float t) {
+            double exp = Math.exp(-ZETA * WN * t);
+            double osc = Math.cos(WD * t) + (ZETA * WN / WD) * Math.sin(WD * t);
+            return (float) (1.0 - exp * osc);
+        }
+
+        @Override
+        public float getInterpolation(float input) {
+            if (input <= 0f) return 0f;
+            if (input >= 1f) return 1f;
+            return evalRaw(input) + (1f - END_RAW) * input;
+        }
+    }
+
     private static final PathInterpolator sEaseInterpolator =
             new PathInterpolator(0.3f, 0.0f, 0.1f, 1.0f);
+    private static final PathInterpolator sCollapseInterpolator =
+            new PathInterpolator(0.22f, 0.0f, 0.0f, 1.0f);
+    private static final TimeInterpolator sSpringInterpolator = new SpringMorphInterpolator();
 
     private static final int PANEL_WIDTH_DP = 146;
     private static final int PANEL_HEIGHT_DP = 578;
@@ -88,6 +149,8 @@ public class TransferDockPanel extends FrameLayout {
     private static final int CARD_HEIGHT_DP = 84;
     private static final int CARD_RADIUS_DP = 17;
     private static final int PANEL_RADIUS_DP = 20;
+    private static final long OPEN_MORPH_DURATION_MS = 320;
+    private static final long CLOSE_MORPH_DURATION_MS = 220;
 
     // The panel window slides ~110dp while yielding, so any threshold tied to
     // its frame is a moving reference.  Make-way decisions instead use the
@@ -100,7 +163,8 @@ public class TransferDockPanel extends FrameLayout {
     private final float mDensity;
     private final int mPanelHeightPx;
 
-    private LinearLayout mDrawerLayout;
+    private FrameLayout mDrawerLayout;
+    private LinearLayout mContentRoot;
     private RelativeLayout mHeaderBar;
     private TextView mTitleView;
     private ImageView mBackBtn;
@@ -117,6 +181,7 @@ public class TransferDockPanel extends FrameLayout {
     private ValueAnimator mAnim;
     private OnPanelDismissListener mDismissListener;
     private OnThemeChangedListener mThemeListener;
+    private CollapseTargetProvider mCollapseTargetProvider;
     private TransferDockController mController;
     private TransferDockDialogHost mDialogHost;
     private boolean mDragActive;
@@ -126,11 +191,28 @@ public class TransferDockPanel extends FrameLayout {
     private TransferDockTheme mTheme;
     private boolean mBlurAvailable;
     private boolean mIsDismissing = false;
+    private boolean mIsMorphing = false;
+    private boolean mOutsideTouchDown = false;
     private boolean mLastNotifiedNight;
+    private GradientDrawable mPanelTintDrawable;
     private Drawable mLocalBlurDrawable;
     private Method mBlurSetRadius;
     private Method mBlurSetCorner;
     private Method mBlurSetColor;
+
+    // Rest rect inside the padded TransferDockPanel window.
+    private float mRestLeft;
+    private float mRestTop;
+    private float mRestRight;
+    private float mRestBottom;
+    private float mCurrentLeft;
+    private float mCurrentTop;
+    private float mCurrentRight;
+    private float mCurrentBottom;
+    private float mCurrentRadius;
+    private int mCurrentFillColor;
+    private int mLastBlurRadiusPx = -1;
+    private final RectF mHitRect = new RectF();
 
     public TransferDockPanel(@NonNull Context context) {
         this(context, null);
@@ -158,6 +240,24 @@ public class TransferDockPanel extends FrameLayout {
         this.mThemeListener = listener;
     }
 
+    public void setCollapseTargetProvider(CollapseTargetProvider provider) {
+        this.mCollapseTargetProvider = provider;
+    }
+
+    public boolean isDismissing() {
+        return mIsDismissing;
+    }
+
+    public void setRestBounds(float restLeft, float restTop) {
+        mRestLeft = restLeft;
+        mRestTop = restTop;
+        mRestRight = restLeft + getPanelWidthPx();
+        mRestBottom = restTop + mPanelHeightPx;
+        if (!mIsMorphing && mAnim == null) {
+            snapDrawerToRest();
+        }
+    }
+
     public int getPanelHeightPx() {
         return mPanelHeightPx;
     }
@@ -174,27 +274,60 @@ public class TransferDockPanel extends FrameLayout {
         setClipChildren(false);
         setBackgroundColor(Color.TRANSPARENT);
 
-        // 1. The panel itself.  The window is exactly this size, so the
-        // background blur applied by TransferDockController is local.
-        mDrawerLayout = new LinearLayout(getContext());
-        mDrawerLayout.setOrientation(LinearLayout.VERTICAL);
+        int panelW = getPanelWidthPx();
+        mRestLeft = 0f;
+        mRestTop = 0f;
+        mRestRight = panelW;
+        mRestBottom = mPanelHeightPx;
+        mCurrentLeft = mRestLeft;
+        mCurrentTop = mRestTop;
+        mCurrentRight = mRestRight;
+        mCurrentBottom = mRestBottom;
+        mCurrentRadius = dp(PANEL_RADIUS_DP);
+        mCurrentFillColor = mTheme.panelFill;
+
+        // 1. Morphing surface container.  Its outline and local blur track the
+        // animated bounds directly, while mContentRoot stays at full panel size
+        // so text and cards never re-measure or wrap during the transition.
+        mDrawerLayout = new FrameLayout(getContext());
+        mDrawerLayout.setClipChildren(true);
         mDrawerLayout.setClipToOutline(true);
-        mDrawerLayout.setBackground(buildPanelBackground());
-        addView(mDrawerLayout, new LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        mDrawerLayout.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                int w = view.getWidth();
+                int h = view.getHeight();
+                if (w > 0 && h > 0) {
+                    outline.setRoundRect(0, 0, w, h, mCurrentRadius);
+                }
+            }
+        });
+        mPanelTintDrawable = new GradientDrawable();
+        mPanelTintDrawable.setColor(mTheme.panelFill);
+        mPanelTintDrawable.setCornerRadius(mCurrentRadius);
+        mDrawerLayout.setBackground(mPanelTintDrawable);
+        FrameLayout.LayoutParams drawerLp = new FrameLayout.LayoutParams(panelW, mPanelHeightPx);
+        drawerLp.gravity = Gravity.TOP | Gravity.START;
+        addView(mDrawerLayout, drawerLp);
+
+        mContentRoot = new LinearLayout(getContext());
+        mContentRoot.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout.LayoutParams contentRootLp = new FrameLayout.LayoutParams(panelW, mPanelHeightPx);
+        contentRootLp.gravity = Gravity.CENTER;
+        mDrawerLayout.addView(mContentRoot, contentRootLp);
 
         // 2. Header: back / centered title / overflow, matching layout_transfer_panel.
         mHeaderBar = new RelativeLayout(getContext());
         LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(HEADER_HEIGHT_DP));
         headerLp.topMargin = dp(8);
-        mDrawerLayout.addView(mHeaderBar, headerLp);
+        mContentRoot.addView(mHeaderBar, headerLp);
 
         mBackBtn = new ImageView(getContext());
         mBackBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
         mBackBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
         mBackBtn.setContentDescription("关闭");
-        mBackBtn.setOnClickListener(v -> dismissWithAnim());
+        mBackBtn.setOnClickListener(v -> requestDismiss());
         RelativeLayout.LayoutParams backLp = new RelativeLayout.LayoutParams(dp(40), dp(40));
         backLp.addRule(RelativeLayout.ALIGN_PARENT_START);
         backLp.addRule(RelativeLayout.CENTER_VERTICAL);
@@ -218,7 +351,7 @@ public class TransferDockPanel extends FrameLayout {
         mContentContainer = new FrameLayout(getContext());
         LinearLayout.LayoutParams contentLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0f);
-        mDrawerLayout.addView(mContentContainer, contentLp);
+        mContentRoot.addView(mContentContainer, contentLp);
 
         mEmptyView = new LinearLayout(getContext());
         mEmptyView.setOrientation(LinearLayout.VERTICAL);
@@ -269,7 +402,7 @@ public class TransferDockPanel extends FrameLayout {
         mFooter = new FrameLayout(getContext());
         LinearLayout.LayoutParams footerLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(FOOTER_HEIGHT_DP));
-        mDrawerLayout.addView(mFooter, footerLp);
+        mContentRoot.addView(mFooter, footerLp);
 
         mClearBtn = new TextView(getContext());
         mClearBtn.setText("清空");
@@ -353,11 +486,21 @@ public class TransferDockPanel extends FrameLayout {
         reloadItems();
     }
 
+    private void ensureTintDrawable() {
+        if (mPanelTintDrawable == null) {
+            mPanelTintDrawable = new GradientDrawable();
+        }
+        if (!mIsMorphing) {
+            mCurrentFillColor = mTheme.panelFill;
+            mCurrentRadius = dp(PANEL_RADIUS_DP);
+        }
+        mPanelTintDrawable.setColor(mCurrentFillColor);
+        mPanelTintDrawable.setCornerRadius(mCurrentRadius);
+    }
+
     private Drawable buildPanelBackground() {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(mTheme.panelFill);
-        bg.setCornerRadius(dp(PANEL_RADIUS_DP));
-        return bg;
+        ensureTintDrawable();
+        return mPanelTintDrawable;
     }
 
     private Drawable buildCardBackground() {
@@ -502,8 +645,10 @@ public class TransferDockPanel extends FrameLayout {
             return false;
         }
         try {
-            mBlurSetRadius.invoke(mLocalBlurDrawable, dp(32));
-            mBlurSetCorner.invoke(mLocalBlurDrawable, (float) dp(PANEL_RADIUS_DP));
+            int blurRadius = mIsMorphing && mLastBlurRadiusPx >= 0 ? mLastBlurRadiusPx : dp(32);
+            float corner = mIsMorphing ? mCurrentRadius : (float) dp(PANEL_RADIUS_DP);
+            mBlurSetRadius.invoke(mLocalBlurDrawable, blurRadius);
+            mBlurSetCorner.invoke(mLocalBlurDrawable, corner);
             // The tint is a separate layer below the content so the blur
             // drawable can remain transparent and the panel keeps its color.
             mBlurSetColor.invoke(mLocalBlurDrawable, Color.TRANSPARENT);
@@ -516,10 +661,8 @@ public class TransferDockPanel extends FrameLayout {
     }
 
     private Drawable buildLocalBlurBackground() {
-        GradientDrawable tint = new GradientDrawable();
-        tint.setColor(mTheme.panelFill);
-        tint.setCornerRadius(dp(PANEL_RADIUS_DP));
-        return new LayerDrawable(new Drawable[]{mLocalBlurDrawable, tint});
+        ensureTintDrawable();
+        return new LayerDrawable(new Drawable[]{mLocalBlurDrawable, mPanelTintDrawable});
     }
 
     public void restoreFromDrag() {
@@ -931,33 +1074,234 @@ public class TransferDockPanel extends FrameLayout {
         });
     }
 
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (!mDragActive && !mIsDismissing) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    mHitRect.set(
+                            mDrawerLayout.getLeft(),
+                            mDrawerLayout.getTop(),
+                            mDrawerLayout.getRight(),
+                            mDrawerLayout.getBottom());
+                    mOutsideTouchDown = !mHitRect.contains(event.getX(), event.getY());
+                    if (mOutsideTouchDown) {
+                        return true;
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    if (mOutsideTouchDown) {
+                        mOutsideTouchDown = false;
+                        requestDismiss();
+                        return true;
+                    }
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    mOutsideTouchDown = false;
+                    break;
+            }
+        }
+        return super.onTouchEvent(event);
+    }
+
+    private void snapDrawerToRest() {
+        mIsMorphing = false;
+        mLastBlurRadiusPx = dp(32);
+        applyMorphFrame(
+                mRestLeft, mRestTop, mRestRight, mRestBottom,
+                dp(PANEL_RADIUS_DP), mTheme.panelFill, 1.0f, 1.0f, 1.0f);
+        mDrawerLayout.setAlpha(1.0f);
+        mDrawerLayout.setTranslationX(0f);
+        mDrawerLayout.setScaleX(1.0f);
+        mDrawerLayout.setScaleY(1.0f);
+    }
+
+    private MorphEndpoint captureCurrentEndpoint() {
+        return new MorphEndpoint(
+                mCurrentLeft, mCurrentTop, mCurrentRight, mCurrentBottom,
+                mCurrentRadius, mCurrentFillColor, true);
+    }
+
+    private void applyMorphFrame(float left, float top, float right, float bottom,
+                                 float radius, int fillColor, float blurProgress,
+                                 float contentAlpha, float contentScale) {
+        mCurrentLeft = left;
+        mCurrentTop = top;
+        mCurrentRight = right;
+        mCurrentBottom = bottom;
+        mCurrentRadius = Math.max(0f, radius);
+        mCurrentFillColor = fillColor;
+
+        int w = Math.max(1, Math.round(right - left));
+        int h = Math.max(1, Math.round(bottom - top));
+        int l = Math.round(left);
+        int t = Math.round(top);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mDrawerLayout.getLayoutParams();
+        if (lp.width != w || lp.height != h || lp.leftMargin != l || lp.topMargin != t) {
+            lp.width = w;
+            lp.height = h;
+            lp.leftMargin = l;
+            lp.topMargin = t;
+            mDrawerLayout.setLayoutParams(lp);
+        }
+
+        ensureTintDrawable();
+        mPanelTintDrawable.setColor(fillColor);
+        mPanelTintDrawable.setCornerRadius(mCurrentRadius);
+        mDrawerLayout.invalidateOutline();
+
+        int targetBlurPx = Math.max(0, Math.round(dp(32) * clamp01(blurProgress)));
+        if (mLocalBlurDrawable != null && mBlurSetCorner != null && mBlurSetRadius != null) {
+            try {
+                mBlurSetCorner.invoke(mLocalBlurDrawable, mCurrentRadius);
+                if (targetBlurPx != mLastBlurRadiusPx) {
+                    mBlurSetRadius.invoke(mLocalBlurDrawable, targetBlurPx);
+                    mLastBlurRadiusPx = targetBlurPx;
+                }
+                mLocalBlurDrawable.invalidateSelf();
+            } catch (Throwable ignored) {
+            }
+        }
+
+        mContentRoot.setPivotX(getPanelWidthPx() / 2f);
+        mContentRoot.setPivotY(mPanelHeightPx / 2f);
+        mContentRoot.setAlpha(clamp01(contentAlpha));
+        mContentRoot.setScaleX(contentScale);
+        mContentRoot.setScaleY(contentScale);
+    }
+
+    private static float lerp(float start, float end, float t) {
+        return start + (end - start) * t;
+    }
+
+    private static float clamp01(float value) {
+        return Math.max(0f, Math.min(1f, value));
+    }
+
+    private static int blendColor(int from, int to, float fraction) {
+        float f = clamp01(fraction);
+        int a = Math.round(Color.alpha(from) + (Color.alpha(to) - Color.alpha(from)) * f);
+        int r = Math.round(Color.red(from) + (Color.red(to) - Color.red(from)) * f);
+        int g = Math.round(Color.green(from) + (Color.green(to) - Color.green(from)) * f);
+        int b = Math.round(Color.blue(from) + (Color.blue(to) - Color.blue(from)) * f);
+        return Color.argb(a, r, g, b);
+    }
+
     public void showWithAnim() {
+        showWithMorph(null);
+    }
+
+    public void showWithMorph(@Nullable MorphEndpoint origin) {
+        boolean interrupted = mAnim != null && mAnim.isRunning();
+        MorphEndpoint start = interrupted ? captureCurrentEndpoint() : origin;
+        float startContentAlpha = interrupted ? mContentRoot.getAlpha() : 0f;
+        float startContentScale = interrupted ? mContentRoot.getScaleX() : 0f;
+
         mIsDismissing = false;
         if (mAnim != null) {
             mAnim.removeAllListeners();
             mAnim.cancel();
+            mAnim = null;
         }
         mDrawerLayout.animate().cancel();
         mDrawerLayout.setAlpha(1.0f);
         mDrawerLayout.setTranslationX(0f);
-        mDrawerLayout.setPivotX(getPanelWidthPx());
-        mDrawerLayout.setPivotY(mPanelHeightPx / 2f);
-        mDrawerLayout.setScaleX(0.94f);
-        mDrawerLayout.setScaleY(0.97f);
+        mDrawerLayout.setScaleX(1.0f);
+        mDrawerLayout.setScaleY(1.0f);
         setVisibility(View.VISIBLE);
 
-        // COUI reveal is a spring-like growth anchored to the right edge.
+        if (start == null) {
+            snapDrawerToRest();
+            mDrawerLayout.setPivotX(getPanelWidthPx());
+            mDrawerLayout.setPivotY(mPanelHeightPx / 2f);
+            mDrawerLayout.setScaleX(0.94f);
+            mDrawerLayout.setScaleY(0.97f);
+            mAnim = ValueAnimator.ofFloat(0f, 1f);
+            mAnim.setDuration(280);
+            mAnim.setInterpolator(sEaseInterpolator);
+            mAnim.addUpdateListener(animation -> {
+                float frac = (Float) animation.getAnimatedValue();
+                mDrawerLayout.setScaleX(0.94f + 0.06f * frac);
+                mDrawerLayout.setScaleY(0.97f + 0.03f * frac);
+            });
+            mAnim.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (mAnim == animation) {
+                        mAnim = null;
+                    }
+                }
+            });
+            mAnim.start();
+            return;
+        }
+
+        final float startLeft = start.left;
+        final float startTop = start.top;
+        final float startRight = start.right;
+        final float startBottom = start.bottom;
+        final float startRadius = start.radius;
+        final int startColor = start.useCustomColor ? start.fillColor : mTheme.panelFill;
+        final float endRadius = dp(PANEL_RADIUS_DP);
+        final int endColor = mTheme.panelFill;
+        final boolean wideOrigin = (startRight - startLeft) >= getPanelWidthPx() * 0.5f;
+        final float baseScale = interrupted ? startContentScale : (wideOrigin ? 0.92f : 0.84f);
+        final float baseAlpha = interrupted ? startContentAlpha : 0f;
+
+        mIsMorphing = true;
+        applyMorphFrame(
+                startLeft, startTop, startRight, startBottom,
+                startRadius, startColor, wideOrigin ? 0.6f : 0f, baseAlpha, baseScale);
+
         mAnim = ValueAnimator.ofFloat(0f, 1f);
-        mAnim.setDuration(280);
-        mAnim.setInterpolator(sEaseInterpolator);
+        mAnim.setDuration(OPEN_MORPH_DURATION_MS);
+        mAnim.setInterpolator(sSpringInterpolator);
         mAnim.addUpdateListener(animation -> {
-            float frac = animation.getAnimatedFraction();
-            float scaleX = 0.94f + 0.06f * frac;
-            float scaleY = 0.97f + 0.03f * frac;
-            mDrawerLayout.setScaleX(scaleX);
-            mDrawerLayout.setScaleY(scaleY);
+            float frac = (Float) animation.getAnimatedValue();
+            float clamped = clamp01(frac);
+            float l = lerp(startLeft, mRestLeft, frac);
+            float t = lerp(startTop, mRestTop, frac);
+            float r = lerp(startRight, mRestRight, frac);
+            float b = lerp(startBottom, mRestBottom, frac);
+            float rad = Math.max(0f, lerp(startRadius, endRadius, frac));
+            int col = blendColor(startColor, endColor, clamped);
+
+            float revealStart = wideOrigin ? 0.10f : 0.22f;
+            float revealSpan = wideOrigin ? 0.50f : 0.55f;
+            float revealed = clamp01((clamped - revealStart) / revealSpan);
+            float contentAlpha = interrupted ? lerp(baseAlpha, 1.0f, clamped) : revealed;
+            float contentScale = lerp(baseScale, 1.0f, Math.min(1.02f, Math.max(0f, frac)));
+            float blurProgress = wideOrigin ? lerp(0.6f, 1.0f, clamped) : clamped;
+
+            applyMorphFrame(l, t, r, b, rad, col, blurProgress, contentAlpha, contentScale);
+        });
+        mAnim.addListener(new AnimatorListenerAdapter() {
+            private boolean mCancelled = false;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                mCancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (mAnim == animation) {
+                    mAnim = null;
+                }
+                if (!mCancelled) {
+                    snapDrawerToRest();
+                }
+            }
         });
         mAnim.start();
+    }
+
+    private void requestDismiss() {
+        if (mController != null) {
+            mController.dismissDrawer();
+        } else {
+            dismissWithAnim();
+        }
     }
 
     public void dismissWithAnim() {
@@ -967,26 +1311,105 @@ public class TransferDockPanel extends FrameLayout {
         if (mAnim != null) {
             mAnim.removeAllListeners();
             mAnim.cancel();
+            mAnim = null;
         }
         mDrawerLayout.animate().cancel();
-        final float startScaleX = mDrawerLayout.getScaleX();
-        final float startScaleY = mDrawerLayout.getScaleY();
-        final float startAlpha = mDrawerLayout.getAlpha();
+
+        final MorphEndpoint target = mCollapseTargetProvider != null
+                ? mCollapseTargetProvider.getCollapseTarget()
+                : null;
+
+        if (target == null) {
+            mIsMorphing = false;
+            final float startScaleX = mDrawerLayout.getScaleX();
+            final float startScaleY = mDrawerLayout.getScaleY();
+            final float startAlpha = mDrawerLayout.getAlpha();
+            final float startTx = mDrawerLayout.getTranslationX();
+            mDrawerLayout.setPivotX(mDrawerLayout.getWidth());
+            mDrawerLayout.setPivotY(mDrawerLayout.getHeight() / 2f);
+            mAnim = ValueAnimator.ofFloat(0f, 1f);
+            mAnim.setDuration(200);
+            mAnim.setInterpolator(sCollapseInterpolator);
+            mAnim.addUpdateListener(animation -> {
+                float frac = (Float) animation.getAnimatedValue();
+                mDrawerLayout.setScaleX(lerp(startScaleX, 0.86f, frac));
+                mDrawerLayout.setScaleY(lerp(startScaleY, 0.90f, frac));
+                mDrawerLayout.setTranslationX(lerp(startTx, dp(24), frac));
+                mDrawerLayout.setAlpha(startAlpha * (1.0f - frac));
+            });
+            mAnim.addListener(new AnimatorListenerAdapter() {
+                private boolean mCancelled = false;
+
+                @Override
+                public void onAnimationCancel(Animator animation) {
+                    mCancelled = true;
+                }
+
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (mAnim == animation) {
+                        mAnim = null;
+                    }
+                    if (!mCancelled) {
+                        setVisibility(View.GONE);
+                        if (mDismissListener != null) {
+                            mDismissListener.onPanelDismiss();
+                        }
+                    }
+                }
+            });
+            mAnim.start();
+            return;
+        }
+
+        final float startLeft = mCurrentLeft;
+        final float startTop = mCurrentTop;
+        final float startRight = mCurrentRight;
+        final float startBottom = mCurrentBottom;
+        final float startRadius = mCurrentRadius;
+        final int startColor = mCurrentFillColor;
+        final float startContentAlpha = mContentRoot.getAlpha();
+        final float startContentScale = mContentRoot.getScaleX();
+        final int targetColor = target.useCustomColor ? target.fillColor : mTheme.panelFill;
+
+        mIsMorphing = true;
         mAnim = ValueAnimator.ofFloat(0f, 1f);
-        mAnim.setDuration(200);
-        mAnim.setInterpolator(sEaseInterpolator);
+        mAnim.setDuration(CLOSE_MORPH_DURATION_MS);
+        mAnim.setInterpolator(sCollapseInterpolator);
         mAnim.addUpdateListener(animation -> {
-            float frac = animation.getAnimatedFraction();
-            mDrawerLayout.setScaleX(startScaleX - 0.06f * frac);
-            mDrawerLayout.setScaleY(startScaleY - 0.03f * frac);
-            mDrawerLayout.setAlpha(startAlpha * (1.0f - 0.35f * frac));
+            float frac = (Float) animation.getAnimatedValue();
+            float l = lerp(startLeft, target.left, frac);
+            float t = lerp(startTop, target.top, frac);
+            float r = lerp(startRight, target.right, frac);
+            float b = lerp(startBottom, target.bottom, frac);
+            float rad = Math.max(0f, lerp(startRadius, target.radius, frac));
+            int col = blendColor(startColor, targetColor, frac);
+
+            float contentAlpha = startContentAlpha * (1.0f - clamp01(frac / 0.45f));
+            float contentScale = lerp(startContentScale, 0.84f, frac);
+            float blurProgress = 1.0f - frac;
+
+            applyMorphFrame(l, t, r, b, rad, col, blurProgress, contentAlpha, contentScale);
         });
         mAnim.addListener(new AnimatorListenerAdapter() {
+            private boolean mCancelled = false;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                mCancelled = true;
+            }
+
             @Override
             public void onAnimationEnd(Animator animation) {
-                setVisibility(View.GONE);
-                if (mDismissListener != null) {
-                    mDismissListener.onPanelDismiss();
+                if (mAnim == animation) {
+                    mAnim = null;
+                }
+                mIsMorphing = false;
+                if (!mCancelled) {
+                    setVisibility(View.GONE);
+                    if (mDismissListener != null) {
+                        mDismissListener.onPanelDismiss();
+                    }
                 }
             }
         });
@@ -1007,6 +1430,10 @@ public class TransferDockPanel extends FrameLayout {
             mAnim = null;
         }
         mDrawerLayout.animate().cancel();
+        mIsMorphing = false;
+        mIsDismissing = false;
+        mOutsideTouchDown = false;
+        mLastBlurRadiusPx = -1;
         mLocalBlurDrawable = null;
         mBlurSetRadius = null;
         mBlurSetCorner = null;

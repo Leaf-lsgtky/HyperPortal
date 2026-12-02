@@ -62,6 +62,11 @@ public class TransferDockController {
     private ValueAnimator mPanelSlideAnim;
     private int mPanelRestX;
     private int mPanelDragOutX;
+    private int mPanelEnvTop;
+    private int mPanelEnvWidth;
+    private int mPanelEnvHeight;
+    private int mLastFloatBarColor;
+    private boolean mHasFloatBarColor;
 
     private View mScrimView;
     private WindowManager.LayoutParams mScrimParams;
@@ -191,10 +196,7 @@ public class TransferDockController {
                 if (mCapsuleView == null) {
                     mCapsuleView = new TransferDockCapsuleView(mContext);
                     mCapsuleView.setListeners(
-                            () -> {
-                                dismissCapsule();
-                                openDrawer();
-                            },
+                            this::openDrawer,
                             () -> dismissCapsule()
                     );
                 }
@@ -266,55 +268,59 @@ public class TransferDockController {
      * Show ColorOS Smart Sidebar FloatBar (Edge Handle) on the right edge.
      */
     public void showFloatBar() {
-        mMainHandler.post(() -> {
-            try {
-                if (!mSidebarEnabled || mPanelAttached || mCapsuleAttached) {
-                    return;
-                }
-                int count = TransferDockManager.getInstance(mContext).getItemCount();
-                if (count <= 0) {
-                    hideFloatBar();
-                    return;
-                }
+        mMainHandler.post(this::showFloatBarImmediate);
+    }
 
-                if (mFloatBarView == null) {
-                    mFloatBarView = new TransferDockFloatBarView(mContext);
-                    mFloatBarView.setOnHandleClickListener(this::openDrawer);
-                }
-                mFloatBarView.refreshTheme();
-
-                DisplayMetrics dm = mContext.getResources().getDisplayMetrics();
-                int windowType = resolveWindowType();
-
-                if (mFloatBarParams == null) {
-                    mFloatBarParams = new WindowManager.LayoutParams(
-                            dp(20), dp(68),
-                            windowType,
-                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                                    | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                            PixelFormat.TRANSLUCENT
-                    );
-                    if (Build.VERSION.SDK_INT >= 28) {
-                        mFloatBarParams.layoutInDisplayCutoutMode =
-                                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-                    }
-                    mFloatBarParams.gravity = Gravity.TOP | Gravity.END;
-                    mFloatBarParams.x = 0;
-                    mFloatBarParams.y = (int) (dm.heightPixels * 0.25f);
-                }
-
-                if (!mFloatBarAttached) {
-                    mWindowManager.addView(mFloatBarView, mFloatBarParams);
-                    mFloatBarAttached = true;
-                }
-                mFloatBarView.setVisibility(View.VISIBLE);
-                Log.i(TAG, "TransferDock FloatBar handle displayed");
-            } catch (Throwable t) {
-                Log.w(TAG, "showFloatBar failed", t);
+    private void showFloatBarImmediate() {
+        try {
+            if (!mSidebarEnabled || mPanelAttached || mCapsuleAttached) {
+                return;
             }
-        });
+            int count = TransferDockManager.getInstance(mContext).getItemCount();
+            if (count <= 0) {
+                removeFloatBarImmediate();
+                return;
+            }
+
+            if (mFloatBarView == null) {
+                mFloatBarView = new TransferDockFloatBarView(mContext);
+                mFloatBarView.setOnHandleClickListener(this::openDrawer);
+            }
+            mFloatBarView.refreshTheme();
+
+            DisplayMetrics dm = mContext.getResources().getDisplayMetrics();
+            int windowType = resolveWindowType();
+
+            if (mFloatBarParams == null) {
+                mFloatBarParams = new WindowManager.LayoutParams(
+                        dp(20), dp(68),
+                        windowType,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                        PixelFormat.TRANSLUCENT
+                );
+                if (Build.VERSION.SDK_INT >= 28) {
+                    mFloatBarParams.layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                }
+                mFloatBarParams.gravity = Gravity.TOP | Gravity.END;
+                mFloatBarParams.x = 0;
+            }
+            mFloatBarParams.y = (int) (dm.heightPixels * 0.25f);
+
+            if (!mFloatBarAttached) {
+                mWindowManager.addView(mFloatBarView, mFloatBarParams);
+                mFloatBarAttached = true;
+            } else {
+                mWindowManager.updateViewLayout(mFloatBarView, mFloatBarParams);
+            }
+            mFloatBarView.setVisibility(View.VISIBLE);
+            Log.i(TAG, "TransferDock FloatBar handle displayed");
+        } catch (Throwable t) {
+            Log.w(TAG, "showFloatBar failed", t);
+        }
     }
 
     /**
@@ -379,6 +385,61 @@ public class TransferDockController {
         }
     }
 
+    private void removeCapsuleImmediate() {
+        if (mCapsuleAttached && mCapsuleView != null) {
+            try {
+                mWindowManager.removeView(mCapsuleView);
+            } catch (Throwable ignored) {
+            }
+            mCapsuleAttached = false;
+        }
+    }
+
+    private void removeFloatBarImmediate() {
+        if (mFloatBarAttached && mFloatBarView != null) {
+            mLastFloatBarColor = mFloatBarView.getCurrentBarColor();
+            mHasFloatBarColor = true;
+            try {
+                mWindowManager.removeView(mFloatBarView);
+            } catch (Throwable ignored) {
+            }
+            mFloatBarAttached = false;
+        }
+    }
+
+    private TransferDockPanel.MorphEndpoint buildFloatBarEndpoint(
+            DisplayMetrics dm, int envTop, int winWidth) {
+        int barY = mFloatBarParams != null ? mFloatBarParams.y : (int) (dm.heightPixels * 0.25f);
+        float barW = mFloatBarView != null ? mFloatBarView.getVisualBarWidthPx() : dp(5);
+        float barH = mFloatBarView != null ? mFloatBarView.getVisualBarHeightPx() : dp(52);
+        float barRadius = mFloatBarView != null ? mFloatBarView.getVisualCornerRadiusPx() : dp(2.5f);
+        float top = barY + (dp(68) - barH) / 2f - envTop;
+        int color;
+        if (mFloatBarView != null) {
+            color = mFloatBarView.getCurrentBarColor();
+        } else if (mHasFloatBarColor) {
+            color = mLastFloatBarColor;
+        } else {
+            color = TransferDockTheme.isNight(mContext) ? 0x33C7C7C7 : 0x33191919;
+        }
+        return new TransferDockPanel.MorphEndpoint(
+                winWidth - barW, top, winWidth, top + barH,
+                barRadius, color, true);
+    }
+
+    private TransferDockPanel.MorphEndpoint buildCapsuleEndpoint(
+            DisplayMetrics dm, int envTop, int winWidth) {
+        int handleTop = (int) (dm.heightPixels * 0.25f);
+        int capY = mCapsuleParams != null ? mCapsuleParams.y : handleTop + (dp(68) - dp(112)) / 2;
+        float tx = mCapsuleView != null ? mCapsuleView.getTranslationX() : 0f;
+        float right = winWidth - dp(8) + tx;
+        float left = right - dp(146);
+        float top = capY - envTop;
+        return new TransferDockPanel.MorphEndpoint(
+                left, top, right, top + dp(112),
+                dp(20), 0, false);
+    }
+
     /**
      * Open the TransferDock drawer panel.
      */
@@ -386,14 +447,28 @@ public class TransferDockController {
         mMainHandler.post(() -> {
             if (!mSidebarEnabled) return;
             try {
-                dismissCapsule();
-                hideFloatBar();
+                boolean fromCapsule = mCapsuleAttached && mCapsuleView != null;
+                boolean fromFloatBar = !fromCapsule && mFloatBarAttached && mFloatBarView != null;
+                if (fromFloatBar) {
+                    mLastFloatBarColor = mFloatBarView.getCurrentBarColor();
+                    mHasFloatBarColor = true;
+                }
 
                 if (mPanelView == null) {
                     mPanelView = new TransferDockPanel(mContext);
                     mPanelView.setOnDismissListener(this::removePanelWindows);
                 }
                 mPanelView.setController(this);
+                mPanelView.setCollapseTargetProvider(() -> {
+                    if (!mPanelAttached || mPanelParams == null || mPanelParams.x != mPanelRestX) {
+                        return null;
+                    }
+                    if (TransferDockManager.getInstance(mContext).getItemCount() <= 0) {
+                        return null;
+                    }
+                    DisplayMetrics curDm = mContext.getResources().getDisplayMetrics();
+                    return buildFloatBarEndpoint(curDm, mPanelEnvTop, mPanelEnvWidth);
+                });
                 mPanelView.setOnThemeChangedListener(night -> {
                     if (mScrimView != null) {
                         mScrimView.setBackgroundColor(TransferDockTheme.scrimColor(night));
@@ -405,8 +480,9 @@ public class TransferDockController {
                     ensureScrim();
                 } else if (mScrimView != null) {
                     mScrimView.setVisibility(View.VISIBLE);
-                    mScrimView.setAlpha(1f);
                     mScrimView.setBackgroundColor(TransferDockTheme.scrimColor(mContext));
+                    mScrimView.animate().cancel();
+                    mScrimView.animate().alpha(1f).setDuration(200).start();
                     if (mScrimParams != null) {
                         mScrimParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
                         try {
@@ -424,6 +500,32 @@ public class TransferDockController {
                 int panelHeight = mPanelView.getPanelHeightPx();
                 int panelTop = Math.max(dp(24), (dm.heightPixels - panelHeight) / 2);
 
+                int barAnchorTop = (int) (dm.heightPixels * 0.25f);
+                int barY = mFloatBarParams != null ? mFloatBarParams.y : barAnchorTop;
+                float barH = mFloatBarView != null ? mFloatBarView.getVisualBarHeightPx() : dp(52);
+                int barScreenTop = (int) Math.floor(barY + (dp(68) - barH) / 2f);
+                int barScreenBottom = (int) Math.ceil(barScreenTop + barH);
+                int capScreenTop = mCapsuleParams != null ? mCapsuleParams.y : barAnchorTop + (dp(68) - dp(112)) / 2;
+                int capScreenBottom = capScreenTop + dp(112);
+
+                int slackLeft = dp(12);
+                int slackRight = dp(8);
+                int slackV = dp(16);
+                mPanelEnvWidth = slackLeft + panelWidth + slackRight;
+                mPanelEnvTop = Math.max(0, Math.min(panelTop, Math.min(barScreenTop, capScreenTop)) - slackV);
+                int envBottom = Math.max(panelTop + panelHeight, Math.max(barScreenBottom, capScreenBottom)) + slackV;
+                mPanelEnvHeight = envBottom - mPanelEnvTop;
+
+                TransferDockPanel.MorphEndpoint morphOrigin;
+                if (fromCapsule) {
+                    morphOrigin = buildCapsuleEndpoint(dm, mPanelEnvTop, mPanelEnvWidth);
+                } else {
+                    morphOrigin = buildFloatBarEndpoint(dm, mPanelEnvTop, mPanelEnvWidth);
+                }
+
+                removeCapsuleImmediate();
+                removeFloatBarImmediate();
+
                 int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -434,7 +536,7 @@ public class TransferDockController {
 
                 if (mPanelParams == null) {
                     mPanelParams = new WindowManager.LayoutParams(
-                            panelWidth, panelHeight,
+                            mPanelEnvWidth, mPanelEnvHeight,
                             resolveWindowType(),
                             flags,
                             PixelFormat.TRANSLUCENT
@@ -444,18 +546,20 @@ public class TransferDockController {
                                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
                     }
                 } else {
-                    mPanelParams.width = panelWidth;
-                    mPanelParams.height = panelHeight;
+                    mPanelParams.width = mPanelEnvWidth;
+                    mPanelParams.height = mPanelEnvHeight;
                     mPanelParams.flags = flags;
                 }
                 mPanelParams.gravity = Gravity.TOP | Gravity.END;
-                mPanelRestX = dp(8);
-                // Leave a 36dp grab strip on screen: dragging the payload back
-                // onto it cancels the send and lets the panel return.
-                mPanelDragOutX = mPanelRestX - Math.max(0, panelWidth - dp(36));
+                mPanelRestX = 0;
+                // Leave the 44dp screen-edge grab strip (36dp visible panel + 8dp inset):
+                // dragging the payload back onto it cancels the send and lets the panel return.
+                mPanelDragOutX = dp(36) - panelWidth;
                 mPanelParams.x = mPanelRestX;
-                mPanelParams.y = panelTop;
+                mPanelParams.y = mPanelEnvTop;
                 clearNativePanelBlur(mPanelParams);
+
+                mPanelView.setRestBounds(slackLeft, panelTop - mPanelEnvTop);
 
                 if (!mPanelAttached) {
                     mWindowManager.addView(mPanelView, mPanelParams);
@@ -465,7 +569,7 @@ public class TransferDockController {
                 }
 
                 mPanelView.reloadItems();
-                mPanelView.showWithAnim();
+                mPanelView.showWithMorph(morphOrigin);
                 Log.i(TAG, "TransferDock drawer panel opened");
             } catch (Throwable t) {
                 Log.w(TAG, "openDrawer failed", t);
@@ -618,7 +722,8 @@ public class TransferDockController {
         mMainHandler.post(() -> {
             if (mPanelAttached && mPanelView != null) {
                 if (mScrimView != null) {
-                    mScrimView.animate().alpha(0f).setDuration(240).start();
+                    mScrimView.animate().cancel();
+                    mScrimView.animate().alpha(0f).setDuration(220).start();
                 }
                 mPanelView.dismissWithAnim();
             } else {
@@ -665,9 +770,9 @@ public class TransferDockController {
             mScrimView.setAlpha(1f);
         }
         if (TransferDockManager.getInstance(mContext).getItemCount() > 0) {
-            showFloatBar();
+            showFloatBarImmediate();
         } else {
-            hideFloatBar();
+            removeFloatBarImmediate();
         }
     }
 }
