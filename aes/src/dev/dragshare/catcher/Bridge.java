@@ -37,6 +37,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.os.Trace;
@@ -9911,6 +9912,126 @@ public final class Bridge {
         return null;
     }
 
+    private static final int MAX_SHOW_PREVIEW_DIM = 360;
+    private static final int MAX_SHOW_PREVIEW_BYTES = 48 * 1024;
+    private static final int MAX_SHOW_TEXT_CHARS = 32 * 1024;
+    private static final int MAX_SHOW_IMAGE_URL_CHARS = 8 * 1024;
+    private static final int MAX_SHOW_PARCEL_BYTES = 128 * 1024;
+
+    private static String truncateTextForBroadcast(String text, int maxChars) {
+        if (text == null || text.length() <= maxChars) {
+            return text;
+        }
+        int end = maxChars;
+        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        Log.w(TAG, "truncated oversized text from " + text.length() + " to " + end + " chars");
+        return text.substring(0, end);
+    }
+
+    private static byte[] compressPreviewForBroadcast(Bitmap bitmap, int maxDimension, int maxBytes) {
+        if (bitmap == null || bitmap.isRecycled()) {
+            return null;
+        }
+        Bitmap software = toSoftwareBitmap(bitmap);
+        if (software == null || software.isRecycled()) {
+            return null;
+        }
+        boolean ownsSoftware = (software != bitmap);
+        int[] dims = new int[]{maxDimension, 240, 160};
+        int[] qualities = new int[]{80, 60, 40};
+        try {
+            for (int dim : dims) {
+                if (dim <= 0 || dim > maxDimension) {
+                    continue;
+                }
+                Bitmap scaled = scaleDown(software, dim);
+                if (scaled == null || scaled.isRecycled()) {
+                    continue;
+                }
+                boolean ownsScaled = (scaled != software);
+                try {
+                    Bitmap.CompressFormat format = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                            && scaled.hasAlpha())
+                            ? Bitmap.CompressFormat.WEBP_LOSSY
+                            : Bitmap.CompressFormat.JPEG;
+                    for (int quality : qualities) {
+                        try {
+                            ByteArrayOutputStream output = new ByteArrayOutputStream();
+                            if (scaled.compress(format, quality, output)) {
+                                byte[] data = output.toByteArray();
+                                if (data.length > 0 && data.length <= maxBytes) {
+                                    return data;
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                } finally {
+                    if (ownsScaled && !scaled.isRecycled()) {
+                        scaled.recycle();
+                    }
+                }
+            }
+        } finally {
+            if (ownsSoftware && !software.isRecycled()) {
+                software.recycle();
+            }
+        }
+        return null;
+    }
+
+    private static int measureIntentParcelSize(Intent intent) {
+        Parcel parcel = Parcel.obtain();
+        try {
+            intent.writeToParcel(parcel, 0);
+            return parcel.dataSize();
+        } catch (Throwable ignored) {
+            return -1;
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    private static int enforceBroadcastParcelBudget(Intent broadcast, int maxBytes) {
+        int size = measureIntentParcelSize(broadcast);
+        if (size >= 0 && size <= maxBytes) {
+            return size;
+        }
+        Log.w(TAG, "ACTION_SHOW parcel over budget (" + size + "B > " + maxBytes + "B), stripping preview");
+        broadcast.removeExtra("viewBitmapBytes");
+        broadcast.removeExtra("viewBitmap");
+        size = measureIntentParcelSize(broadcast);
+        if (size >= 0 && size <= maxBytes) {
+            return size;
+        }
+        if (broadcast.hasExtra("imageUrl")) {
+            broadcast.removeExtra("imageUrl");
+            size = measureIntentParcelSize(broadcast);
+            if (size >= 0 && size <= maxBytes) {
+                return size;
+            }
+        }
+        String text = broadcast.getStringExtra("viewContent");
+        if (text != null && text.length() > 8 * 1024) {
+            broadcast.putExtra("viewContent", truncateTextForBroadcast(text, 8 * 1024));
+            size = measureIntentParcelSize(broadcast);
+            if (size >= 0 && size <= maxBytes) {
+                return size;
+            }
+        }
+        if (broadcast.hasExtra("viewContent")) {
+            broadcast.removeExtra("viewContent");
+            size = measureIntentParcelSize(broadcast);
+            if (size >= 0 && size <= maxBytes) {
+                return size;
+            }
+        }
+        Log.e(TAG, "ACTION_SHOW parcel still exceeds budget (" + size + "B), dropping broadcast");
+        return -1;
+    }
+
     public static int getPhysicalScreenHeight(Context context) {
         if (context != null) {
             try {
@@ -9950,7 +10071,7 @@ public final class Bridge {
             Log.w(TAG, "forward skipped: no context");
             return;
         }
-        String text = payload.getString("viewContent");
+        String text = truncateTextForBroadcast(payload.getString("viewContent"), MAX_SHOW_TEXT_CHARS);
         Object bitmap = payload.getParcelable("viewBitmap");
         Object filePfd = payload.getParcelable("filePfd");
         String source = tokenString(content);
@@ -9959,7 +10080,9 @@ public final class Bridge {
             intent.putExtra("viewContent", text);
         }
         String imageUrl = payload.getString("imageUrl");
-        if (!TextUtils.isEmpty(imageUrl)) {
+        if (!TextUtils.isEmpty(imageUrl)
+                && imageUrl.length() <= MAX_SHOW_IMAGE_URL_CHARS
+                && (imageUrl.startsWith("http://") || imageUrl.startsWith("https://"))) {
             intent.putExtra("imageUrl", imageUrl);
         }
         String coordinate = payload.getString("coordinate");
@@ -10099,10 +10222,11 @@ public final class Bridge {
             Log.i(TAG, "staged image uri=" + imageContentUri);
         }
         if (dragBitmap != null) {
-            // Preview thumbnail for UI and drag shadow (small so Intent parcel doesn't exceed 1MB)
-            Bitmap preview = scaleDown(dragBitmap, 360);
-            if (preview != null) {
-                intent.putExtra("viewBitmap", preview);
+            // Compressed thumbnail for UI/QR scan only (never send raw Bitmap over broadcast Parcel)
+            byte[] previewBytes = compressPreviewForBroadcast(
+                    dragBitmap, MAX_SHOW_PREVIEW_DIM, MAX_SHOW_PREVIEW_BYTES);
+            if (previewBytes != null && previewBytes.length > 0) {
+                intent.putExtra("viewBitmapBytes", previewBytes);
             }
         }
         intent.putExtra("catchType", payload.getInt("catchType", 0));
@@ -10124,10 +10248,16 @@ public final class Bridge {
             Intent sysUiBroadcast = new Intent("com.github.leaf.hyperportal.SHOW");
             sysUiBroadcast.putExtras(intent);
             sysUiBroadcast.removeExtra("filePfd");
+            sysUiBroadcast.removeExtra("viewBitmap");
             sysUiBroadcast.setPackage("com.android.systemui");
             sysUiBroadcast.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-            context.sendBroadcast(sysUiBroadcast);
-            Log.i(TAG, "forward SHOW broadcast sent to SystemUI");
+            int parcelSize = enforceBroadcastParcelBudget(sysUiBroadcast, MAX_SHOW_PARCEL_BYTES);
+            if (parcelSize < 0) {
+                Log.w(TAG, "forward SHOW broadcast skipped: parcel exceeds budget");
+            } else {
+                context.sendBroadcast(sysUiBroadcast);
+                Log.i(TAG, "forward SHOW broadcast sent to SystemUI parcel=" + parcelSize + "B");
+            }
         } catch (Throwable throwable) {
             Log.w(TAG, "forward SHOW broadcast to SystemUI failed", throwable);
         }

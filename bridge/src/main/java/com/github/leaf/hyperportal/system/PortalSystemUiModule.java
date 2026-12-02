@@ -991,6 +991,8 @@ public final class PortalSystemUiModule {
         // Current dragged content payload
         private String mText;
         private Bitmap mBitmap;
+        private byte[] mPreviewBytes;
+        private boolean mHasPreviewBitmap;
         private Uri mImageUri;
         private String mImageMime;
         private String mImageFileName;
@@ -1107,6 +1109,8 @@ public final class PortalSystemUiModule {
             }
             mTargets.clear();
             mBitmap = null;
+            mPreviewBytes = null;
+            mHasPreviewBitmap = false;
             mText = null;
             mImageUri = null;
         }
@@ -1344,7 +1348,7 @@ public final class PortalSystemUiModule {
             // next drag while this build runs.
             final String text = mText;
             final String mime = mImageMime;
-            final boolean isImage = (mBitmap != null || mImageUri != null);
+            final boolean isImage = (mBitmap != null || mHasPreviewBitmap || mImageUri != null);
             final int payloadRevision = mPayloadRevision;
             executeBackground(() -> {
                 long started = SystemClock.uptimeMillis();
@@ -1426,7 +1430,9 @@ public final class PortalSystemUiModule {
         private DropAction createTargetAction(final ShareTargetEntry entry) {
             return (ctx, payload) -> {
                 final String text = payload.text;
-                final Bitmap bmp = payload.bitmap;
+                final Bitmap bmp = payload.bitmap != null
+                        ? payload.bitmap
+                        : BoundedBitmapDecoder.decodeBytes(payload.previewBytes, 360, 360L * 360);
                 final Uri uri = payload.uri;
                 final String imageMime = payload.mime;
                 final String imageFileName = payload.fileName;
@@ -1857,14 +1863,14 @@ public final class PortalSystemUiModule {
                 // metadata was prepared. Validate against the original source,
                 // not a URI that a same-drag URL download subsequently replaced.
                 if (!uri.equals(mDragSourceUri) && (mDragSourceUri != null
-                        || mBitmap == null || !isIncomingPayloadUri(uri))) return false;
+                        || (!mHasPreviewBitmap && mBitmap == null) || !isIncomingPayloadUri(uri))) return false;
                 // Preserve the existing URL-original upgrade instead of sharing
                 // the preview that was staged solely to start the global drag.
                 if (mDragSourceUri == null && mImageUri != null) uri = mImageUri;
             } else if (!TextUtils.equals(text, mText)) return false;
-            if (uri == null && mBitmap == null && TextUtils.isEmpty(text)) return false;
+            if (uri == null && !mHasPreviewBitmap && mBitmap == null && TextUtils.isEmpty(text)) return false;
             final String mime = !TextUtils.isEmpty(mImageMime) ? mImageMime : clip.getDescription().getMimeType(0);
-            final DropPayload payload = new DropPayload(text, mBitmap, uri, mime, mImageFileName,
+            final DropPayload payload = new DropPayload(text, mBitmap, mPreviewBytes, uri, mime, mImageFileName,
                     x, y, mGallerySavedThisDrag);
             return dispatchTarget(target, payload);
         }
@@ -1908,13 +1914,13 @@ public final class PortalSystemUiModule {
                 String mime = clip.getDescription().getMimeType(0);
                 String fileName = uri.equals(mImageUri) && !TextUtils.isEmpty(mImageFileName)
                         ? mImageFileName : uri.getLastPathSegment();
-                saveToTransferDock(mContext, text, mBitmap, uri, mime, fileName);
+                saveToTransferDock(mContext, text, mBitmap, mPreviewBytes, uri, mime, fileName);
                 return true;
             }
             if (!TextUtils.isEmpty(text)) {
                 saveToTransferDock(mContext, text, null, null, null, null);
-            } else if (mBitmap != null) {
-                saveToTransferDock(mContext, null, mBitmap, null, null, null);
+            } else if (mBitmap != null || mHasPreviewBitmap) {
+                saveToTransferDock(mContext, null, mBitmap, mPreviewBytes, null, null, null);
             } else {
                 return false;
             }
@@ -1923,6 +1929,11 @@ public final class PortalSystemUiModule {
 
         private void saveToTransferDock(Context ctx, String text, Bitmap bmp, Uri uri,
                                         String mime, String fileName) {
+            saveToTransferDock(ctx, text, bmp, null, uri, mime, fileName);
+        }
+
+        private void saveToTransferDock(Context ctx, String text, Bitmap bmp, byte[] previewBytes,
+                                        Uri uri, String mime, String fileName) {
             // Copying the original bytes and generating the thumbnail is disk
             // I/O; never do it on SystemUI's input-dispatch thread.
             executeBackground(() -> {
@@ -1939,8 +1950,11 @@ public final class PortalSystemUiModule {
                                 : (!TextUtils.isEmpty(text) && text.contains(".") ? text : "文件");
                         item = mgr.saveFile(uri, resolvedMime, displayName, "dragshare");
                     }
-                    if (item == null && bmp != null) {
-                        item = mgr.saveBitmap(bmp, "dragshare");
+                    Bitmap fallbackBmp = item == null
+                            ? (bmp != null ? bmp : BoundedBitmapDecoder.decodeBytes(previewBytes, 360, 360L * 360))
+                            : null;
+                    if (item == null && fallbackBmp != null) {
+                        item = mgr.saveBitmap(fallbackBmp, "dragshare");
                     } else if (item == null && !TextUtils.isEmpty(text)) {
                         item = mgr.saveText(text, "dragshare");
                     }
@@ -2927,13 +2941,22 @@ public final class PortalSystemUiModule {
                 if (mTransferDockIsland != null) mTransferDockIsland.prepareAppBarDrag();
                 mText = intent.getStringExtra("viewContent");
                 mBitmap = null;
+                mPreviewBytes = null;
+                mHasPreviewBitmap = false;
                 mImageUri = null;
                 mImageMime = null;
                 mImageFileName = intent.getStringExtra("imageFileName");
                 mImageUrl = intent.getStringExtra("imageUrl");
-                Object bmp = intent.getParcelableExtra("viewBitmap");
-                if (bmp instanceof Bitmap) {
-                    mBitmap = (Bitmap) bmp;
+                byte[] previewBytes = intent.getByteArrayExtra("viewBitmapBytes");
+                if (previewBytes != null && previewBytes.length > 0) {
+                    mPreviewBytes = previewBytes;
+                    mHasPreviewBitmap = true;
+                } else {
+                    Object bmp = intent.getParcelableExtra("viewBitmap");
+                    if (bmp instanceof Bitmap) {
+                        mBitmap = (Bitmap) bmp;
+                        mHasPreviewBitmap = true;
+                    }
                 }
                 String uriStr = intent.getStringExtra("imageUri");
                 if (uriStr != null) {
@@ -2950,6 +2973,7 @@ public final class PortalSystemUiModule {
                 }
                 Log.i(TAG, "ACTION_SHOW text=" + (mText == null ? "null" : mText.length())
                         + " bitmap=" + (mBitmap == null ? "null" : mBitmap.getWidth() + "x" + mBitmap.getHeight())
+                        + " previewBytes=" + (mPreviewBytes == null ? 0 : mPreviewBytes.length)
                         + " uri=" + mImageUri + " url=" + mImageUrl + " mime=" + mImageMime);
                 updateDockTargets();
                 // The bitmap in ACTION_SHOW is only a 360px drag preview.
@@ -2960,7 +2984,11 @@ public final class PortalSystemUiModule {
                 if (mImageUri == null && !TextUtils.isEmpty(mImageUrl)) {
                     downloadImageAsync(mImageUrl);
                 }
-                triggerQrScanAsync();
+                if (mBitmap == null && mPreviewBytes != null) {
+                    decodePreviewAsync(mPreviewBytes, mPayloadRevision);
+                } else {
+                    triggerQrScanAsync();
+                }
             } else if (ACTION_DRAG_STATE.equals(action) || "com.github.leaf.hyperportal.DRAG_STATE_CHANGED".equals(action)) {
                 int state = intent.getIntExtra("state", 0);
                 float x = intent.getFloatExtra("x", -1f);
@@ -3058,6 +3086,8 @@ public final class PortalSystemUiModule {
                 hideOverlay();
                 mText = null;
                 mBitmap = null;
+                mPreviewBytes = null;
+                mHasPreviewBitmap = false;
                 mImageUri = null;
                 mImageMime = null;
                 mImageFileName = null;
@@ -3202,6 +3232,32 @@ public final class PortalSystemUiModule {
             }
         }
 
+        private void decodePreviewAsync(byte[] previewBytes, int payloadRevision) {
+            if (previewBytes == null || previewBytes.length == 0) {
+                return;
+            }
+            mImageExecutor.execute(() -> {
+                if (sDisposed || payloadRevision != mPayloadRevision || !mPayloadAvailable) {
+                    return;
+                }
+                Bitmap decoded = BoundedBitmapDecoder.decodeBytes(previewBytes, 360, 360L * 360);
+                sHandler.post(() -> {
+                    if (sDisposed || payloadRevision != mPayloadRevision || !mPayloadAvailable) {
+                        if (decoded != null && !decoded.isRecycled()) {
+                            decoded.recycle();
+                        }
+                        return;
+                    }
+                    if (decoded != null) {
+                        mBitmap = decoded;
+                    }
+                    if (mDetectedQrContent == null) {
+                        triggerQrScanAsync();
+                    }
+                });
+            });
+        }
+
         private void triggerQrScanAsync() {
             mQrSessionId++;
             final int currentSession = mQrSessionId;
@@ -3239,7 +3295,7 @@ public final class PortalSystemUiModule {
         }
 
         private void onQrCodeDetected(String qrContent, int sessionId) {
-            if (sessionId != mQrSessionId || (mBitmap == null && mImageUri == null)) {
+            if (sessionId != mQrSessionId || (mBitmap == null && !mHasPreviewBitmap && mImageUri == null)) {
                 return;
             }
             mDetectedQrContent = qrContent;
@@ -3340,14 +3396,16 @@ public final class PortalSystemUiModule {
     private static final class DropPayload {
         final String text, mime, fileName;
         final Bitmap bitmap;
+        final byte[] previewBytes;
         final Uri uri;
         final float x, y;
         final java.util.concurrent.atomic.AtomicBoolean gallerySaved;
 
-        DropPayload(String text, Bitmap bitmap, Uri uri, String mime, String fileName, float x, float y,
-                    java.util.concurrent.atomic.AtomicBoolean gallerySaved) {
+        DropPayload(String text, Bitmap bitmap, byte[] previewBytes, Uri uri, String mime, String fileName,
+                    float x, float y, java.util.concurrent.atomic.AtomicBoolean gallerySaved) {
             this.text = text;
             this.bitmap = bitmap;
+            this.previewBytes = previewBytes;
             this.uri = uri;
             this.mime = mime;
             this.fileName = fileName;

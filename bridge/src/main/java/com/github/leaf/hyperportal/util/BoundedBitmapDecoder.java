@@ -30,6 +30,23 @@ public final class BoundedBitmapDecoder {
         }
     }
 
+    public static Bitmap decodeBytes(byte[] data, int edge, long pixels) {
+        if (data == null || data.length == 0) return null;
+        try {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, options);
+            if (options.outWidth <= 0 || options.outHeight <= 0) return null;
+            options.inSampleSize = BitmapDecodePolicy.sampleSize(
+                    options.outWidth, options.outHeight, edge, pixels);
+            options.inJustDecodeBounds = false;
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeByteArray(data, 0, data.length, options);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static Bitmap thumbnail(String path) {
         return decodeFile(path, 320, 320L * 320);
     }
