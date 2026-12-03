@@ -148,4 +148,52 @@ public class PendingStagingRegistryTest {
         assertFalse(partFile.exists());
         assertFalse(finalFile.exists());
     }
+
+    @Test
+    public void detectImageMimeFromHeaderHandlesHeicAvifBmpAndStandardFormats() {
+        byte[] weiboHeic = new byte[]{
+                0x00, 0x00, 0x00, 0x18,
+                'f', 't', 'y', 'p', 'h', 'e', 'i', 'c',
+                0x00, 0x00, 0x00, 0x00,
+                'm', 'i', 'f', '1', 'h', 'e', 'i', 'c'
+        };
+        assertEquals("image/heic",
+                PendingStagingRegistry.detectImageMimeFromHeader(weiboHeic, weiboHeic.length));
+
+        byte[] mifHeic = new byte[]{
+                0x00, 0x00, 0x00, 0x18,
+                'f', 't', 'y', 'p', 'm', 'i', 'f', '1',
+                0x00, 0x00, 0x00, 0x00,
+                'm', 'i', 'f', '1', 'h', 'e', 'i', 'c'
+        };
+        assertEquals("image/heic",
+                PendingStagingRegistry.detectImageMimeFromHeader(mifHeic, mifHeic.length));
+
+        byte[] avif = new byte[]{
+                0x00, 0x00, 0x00, 0x10,
+                'f', 't', 'y', 'p', 'a', 'v', 'i', 'f',
+                0x00, 0x00, 0x00, 0x00
+        };
+        assertEquals("image/avif",
+                PendingStagingRegistry.detectImageMimeFromHeader(avif, avif.length));
+
+        assertEquals("image/png", PendingStagingRegistry.detectImageMimeFromHeader(
+                new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}, 8));
+        assertEquals("image/jpeg", PendingStagingRegistry.detectImageMimeFromHeader(
+                new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF}, 3));
+        assertEquals("image/gif", PendingStagingRegistry.detectImageMimeFromHeader(
+                "GIF89a".getBytes(StandardCharsets.US_ASCII), 6));
+        assertEquals("image/webp", PendingStagingRegistry.detectImageMimeFromHeader(
+                new byte[]{'R', 'I', 'F', 'F', 1, 2, 3, 4, 'W', 'E', 'B', 'P'}, 12));
+        assertEquals("image/bmp", PendingStagingRegistry.detectImageMimeFromHeader(
+                new byte[]{'B', 'M', 0x36, 0, 0, 0, 0, 0, 0, 0, 0x36, 0, 0, 0}, 14));
+
+        byte[] mp4 = new byte[]{
+                0x00, 0x00, 0x00, 0x14,
+                'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
+                0x00, 0x00, 0x02, 0x00,
+                'i', 's', 'o', 'm'
+        };
+        assertNull(PendingStagingRegistry.detectImageMimeFromHeader(mp4, mp4.length));
+    }
 }

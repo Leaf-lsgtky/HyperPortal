@@ -8,6 +8,7 @@ public final class CaptureTimingTest {
         testAnchorModeDecisions();
         testParseRuleRowForPackage();
         testImmediateShadowAndDimPolicy();
+        testImageMagicSniffing();
         System.out.println("CaptureTimingTest PASSED");
     }
 
@@ -106,6 +107,96 @@ public final class CaptureTimingTest {
                 "immediate mode vivid outside circle");
         assertTrue(CaptureTiming.shouldDimShadow(true, true, true),
                 "immediate mode dims on re-entry after leaving circle");
+    }
+
+    private static void testImageMagicSniffing() {
+        byte[] weiboHeic = new byte[]{
+                0x00, 0x00, 0x00, 0x18,
+                'f', 't', 'y', 'p', 'h', 'e', 'i', 'c',
+                0x00, 0x00, 0x00, 0x00,
+                'm', 'i', 'f', '1', 'h', 'e', 'i', 'c'
+        };
+        assertEquals("image/heic", CaptureTiming.detectImageMimeFromMagic(weiboHeic, weiboHeic.length),
+                "Weibo HEIC header");
+
+        byte[] mifHeic = new byte[]{
+                0x00, 0x00, 0x00, 0x18,
+                'f', 't', 'y', 'p', 'm', 'i', 'f', '1',
+                0x00, 0x00, 0x00, 0x00,
+                'm', 'i', 'f', '1', 'h', 'e', 'i', 'c'
+        };
+        assertEquals("image/heic", CaptureTiming.detectImageMimeFromMagic(mifHeic, mifHeic.length),
+                "mif1 + compatible heic");
+
+        byte[] mifAvif = new byte[]{
+                0x00, 0x00, 0x00, 0x18,
+                'f', 't', 'y', 'p', 'm', 'i', 'f', '1',
+                0x00, 0x00, 0x00, 0x00,
+                'm', 'i', 'f', '1', 'a', 'v', 'i', 'f'
+        };
+        assertEquals("image/avif", CaptureTiming.detectImageMimeFromMagic(mifAvif, mifAvif.length),
+                "mif1 + compatible avif");
+
+        byte[] plainHeif = new byte[]{
+                0x00, 0x00, 0x00, 0x14,
+                'f', 't', 'y', 'p', 'm', 'i', 'f', '1',
+                0x00, 0x00, 0x00, 0x00,
+                'm', 'i', 'f', '1'
+        };
+        assertEquals("image/heif", CaptureTiming.detectImageMimeFromMagic(plainHeif, plainHeif.length),
+                "plain mif1 heif");
+
+        byte[] avif = new byte[]{
+                0x00, 0x00, 0x00, 0x10,
+                'f', 't', 'y', 'p', 'a', 'v', 'i', 'f',
+                0x00, 0x00, 0x00, 0x00
+        };
+        assertEquals("image/avif", CaptureTiming.detectImageMimeFromMagic(avif, avif.length),
+                "avif major brand");
+
+        byte[] mp4 = new byte[]{
+                0x00, 0x00, 0x00, 0x14,
+                'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
+                0x00, 0x00, 0x02, 0x00,
+                'i', 's', 'o', 'm'
+        };
+        assertNull(CaptureTiming.detectImageMimeFromMagic(mp4, mp4.length),
+                "non-image mp4 ftyp must stay null");
+
+        byte[] jpeg = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x00};
+        assertEquals("image/jpeg", CaptureTiming.detectImageMimeFromMagic(jpeg, jpeg.length), "JPEG");
+
+        byte[] png = new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00};
+        assertEquals("image/png", CaptureTiming.detectImageMimeFromMagic(png, png.length), "PNG");
+
+        byte[] gif87a = new byte[]{'G', 'I', 'F', '8', '7', 'a', 0x01, 0x00};
+        byte[] gif89a = new byte[]{'G', 'I', 'F', '8', '9', 'a', 0x01, 0x00};
+        byte[] mangledGif = new byte[]{0x47, 0x48, 0x46, 0x39, 0x39, 0x60, 0x01, 0x00};
+        assertEquals("image/gif", CaptureTiming.detectImageMimeFromMagic(gif87a, gif87a.length), "GIF87a");
+        assertEquals("image/gif", CaptureTiming.detectImageMimeFromMagic(gif89a, gif89a.length), "GIF89a");
+        assertEquals("image/gif", CaptureTiming.detectImageMimeFromMagic(mangledGif, mangledGif.length), "QQ mangled GIF");
+
+        byte[] webp = new byte[]{'R', 'I', 'F', 'F', 0x24, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P'};
+        assertEquals("image/webp", CaptureTiming.detectImageMimeFromMagic(webp, webp.length), "WebP");
+
+        byte[] bmp = new byte[]{'B', 'M', 0x36, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0x36, 0, 0, 0};
+        byte[] bmText = new byte[]{'B', 'M', 'W', ' ', 'c', 'a', 'r', 's', ' ', 'l', 'o', 'g', '!', '\n'};
+        assertEquals("image/bmp", CaptureTiming.detectImageMimeFromMagic(bmp, bmp.length), "BMP");
+        assertNull(CaptureTiming.detectImageMimeFromMagic(bmText, bmText.length), "plain text BM... rejected");
+
+        assertNull(CaptureTiming.detectImageMimeFromMagic(null, 0), "null buffer");
+        assertNull(CaptureTiming.detectImageMimeFromMagic(new byte[]{0x01, 0x02}, 2), "short buffer");
+
+        assertTrue(CaptureTiming.shouldAppendSniffedSuffix("abc123", null, "image/heic"),
+                "extensionless name gets suffix");
+        assertTrue(CaptureTiming.shouldAppendSniffedSuffix("abc.0", null, "image/jpeg"),
+                "unknown-extension name gets image suffix");
+        assertTrue(CaptureTiming.shouldAppendSniffedSuffix("abc.tmp", "application/octet-stream", "image/png"),
+                "octet-stream extension gets image suffix");
+        assertTrue(!CaptureTiming.shouldAppendSniffedSuffix("abc.jpg", "image/jpeg", "image/jpeg"),
+                "real image extension kept");
+        assertTrue(!CaptureTiming.shouldAppendSniffedSuffix("doc.pdf", "application/pdf", "application/pdf"),
+                "non-image extension kept");
     }
 
     private static void assertTrue(boolean cond, String msg) {

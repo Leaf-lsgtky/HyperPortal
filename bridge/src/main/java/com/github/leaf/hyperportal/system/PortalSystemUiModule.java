@@ -644,27 +644,20 @@ public final class PortalSystemUiModule {
     }
 
     private static String sniffIncomingMime(File file) {
-        if (file != null && file.isFile() && file.length() >= 12) {
-            byte[] h = new byte[12];
+        if (file != null && file.isFile() && file.length() >= 3) {
+            byte[] h = new byte[32];
             try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
-                int n = in.read(h);
-                if (n >= 6
-                        && h[0] == 'G' && h[1] == 'I' && h[2] == 'F'
-                        && h[3] == '8' && (h[4] == '7' || h[4] == '9') && h[5] == 'a') {
-                    return "image/gif";
+                int total = 0;
+                while (total < h.length) {
+                    int n = in.read(h, total, h.length - total);
+                    if (n <= 0) {
+                        break;
+                    }
+                    total += n;
                 }
-                if (n >= 12
-                        && h[0] == 'R' && h[1] == 'I' && h[2] == 'F' && h[3] == 'F'
-                        && h[8] == 'W' && h[9] == 'E' && h[10] == 'B' && h[11] == 'P') {
-                    return "image/webp";
-                }
-                if (n >= 8
-                        && (h[0] & 0xFF) == 0x89 && h[1] == 'P' && h[2] == 'N' && h[3] == 'G') {
-                    return "image/png";
-                }
-                if (n >= 3
-                        && (h[0] & 0xFF) == 0xFF && (h[1] & 0xFF) == 0xD8 && (h[2] & 0xFF) == 0xFF) {
-                    return "image/jpeg";
+                String magicMime = PendingStagingRegistry.detectImageMimeFromHeader(h, total);
+                if (magicMime != null) {
+                    return magicMime;
                 }
             } catch (Throwable ignored) {
             }
@@ -673,6 +666,9 @@ public final class PortalSystemUiModule {
         int dot = name.lastIndexOf('.');
         if (dot >= 0 && dot + 1 < name.length()) {
             String ext = name.substring(dot + 1).toLowerCase(Locale.ROOT);
+            if ("heic".equals(ext)) return "image/heic";
+            if ("heif".equals(ext)) return "image/heif";
+            if ("avif".equals(ext)) return "image/avif";
             String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
             if (mime != null) {
                 return mime;
@@ -2021,11 +2017,21 @@ public final class PortalSystemUiModule {
                         mimeType = refinedMime;
                         isImage = mimeType.startsWith("image/");
                         String refinedExt = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType);
+                        if (TextUtils.isEmpty(refinedExt)) {
+                            String lowerRefined = mimeType.toLowerCase(Locale.US);
+                            if (lowerRefined.contains("heic")) refinedExt = "heic";
+                            else if (lowerRefined.contains("heif")) refinedExt = "heif";
+                            else if (lowerRefined.contains("avif")) refinedExt = "avif";
+                            else if (lowerRefined.contains("webp")) refinedExt = "webp";
+                        }
                         if (!TextUtils.isEmpty(refinedExt)) {
                             extension = refinedExt;
                             if (displayName.startsWith("HyperPortal_") && !displayName.endsWith("." + extension)) {
                                 int dot = displayName.lastIndexOf('.');
                                 displayName = (dot > 0 ? displayName.substring(0, dot) : displayName) + "." + extension;
+                                values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
+                            } else if (displayName.lastIndexOf('.') <= 0) {
+                                displayName = displayName + "." + extension;
                                 values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
                             }
                             values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);

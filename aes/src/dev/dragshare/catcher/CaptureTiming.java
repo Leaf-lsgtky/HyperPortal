@@ -130,4 +130,110 @@ public final class CaptureTiming {
         }
         return parts;
     }
+
+    /**
+     * Detects common image MIME types from raw magic header bytes without Android framework decoding.
+     * Supports GIF87a/89a, QQ mangled GIF, PNG, JPEG, WebP, BMP, and ISO BMFF HEIC/HEIF/AVIF.
+     */
+    public static String detectImageMimeFromMagic(byte[] data, int len) {
+        if (data == null || len <= 0) {
+            return null;
+        }
+        int n = Math.min(len, data.length);
+        if (n >= 6
+                && data[0] == 'G' && data[1] == 'I' && data[2] == 'F'
+                && data[3] == '8' && (data[4] == '7' || data[4] == '9') && data[5] == 'a') {
+            return "image/gif";
+        }
+        if (n >= 6
+                && data[0] == 0x47 && data[1] == 0x48 && data[2] == 0x46
+                && (data[3] == 0x38 || data[3] == 0x39) && data[5] == 0x60) {
+            return "image/gif";
+        }
+        if (n >= 8
+                && (data[0] & 0xFF) == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G'
+                && data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A && data[7] == 0x0A) {
+            return "image/png";
+        }
+        if (n >= 3
+                && (data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xD8 && (data[2] & 0xFF) == 0xFF) {
+            return "image/jpeg";
+        }
+        if (n >= 12
+                && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
+                && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P') {
+            return "image/webp";
+        }
+        if (n >= 14
+                && data[0] == 'B' && data[1] == 'M'
+                && data[6] == 0 && data[7] == 0 && data[8] == 0 && data[9] == 0) {
+            return "image/bmp";
+        }
+        if (n >= 12
+                && data[4] == 'f' && data[5] == 't' && data[6] == 'y' && data[7] == 'p') {
+            if (isHeicBrand(data, 8)) {
+                return "image/heic";
+            }
+            if (isAvifBrand(data, 8)) {
+                return "image/avif";
+            }
+            if (isMifBrand(data, 8)) {
+                long boxSize = ((data[0] & 0xFFL) << 24)
+                        | ((data[1] & 0xFFL) << 16)
+                        | ((data[2] & 0xFFL) << 8)
+                        | (data[3] & 0xFFL);
+                int limit = (boxSize >= 16L && boxSize < n) ? (int) boxSize : n;
+                for (int off = 16; off + 4 <= limit; off += 4) {
+                    if (isHeicBrand(data, off)) {
+                        return "image/heic";
+                    }
+                    if (isAvifBrand(data, off)) {
+                        return "image/avif";
+                    }
+                }
+                return "image/heif";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns true when async staging should append a sniffed extension suffix to {@code name}.
+     */
+    public static boolean shouldAppendSniffedSuffix(
+            String name, String existingNameMime, String tentativeMime) {
+        if (name == null || name.lastIndexOf('.') <= 0) {
+            return true;
+        }
+        return tentativeMime != null
+                && tentativeMime.startsWith("image/")
+                && (existingNameMime == null
+                || existingNameMime.isEmpty()
+                || "application/octet-stream".equals(existingNameMime));
+    }
+
+    private static boolean brandEquals(byte[] data, int off, char a, char b, char c, char d) {
+        return data[off] == a && data[off + 1] == b && data[off + 2] == c && data[off + 3] == d;
+    }
+
+    private static boolean isHeicBrand(byte[] data, int off) {
+        return brandEquals(data, off, 'h', 'e', 'i', 'c')
+                || brandEquals(data, off, 'h', 'e', 'i', 'x')
+                || brandEquals(data, off, 'h', 'e', 'v', 'c')
+                || brandEquals(data, off, 'h', 'e', 'v', 'x')
+                || brandEquals(data, off, 'h', 'e', 'i', 'm')
+                || brandEquals(data, off, 'h', 'e', 'i', 's')
+                || brandEquals(data, off, 'h', 'e', 'v', 'm')
+                || brandEquals(data, off, 'h', 'e', 'v', 's');
+    }
+
+    private static boolean isAvifBrand(byte[] data, int off) {
+        return brandEquals(data, off, 'a', 'v', 'i', 'f')
+                || brandEquals(data, off, 'a', 'v', 'i', 's');
+    }
+
+    private static boolean isMifBrand(byte[] data, int off) {
+        return brandEquals(data, off, 'm', 'i', 'f', '1')
+                || brandEquals(data, off, 'm', 's', 'f', '1');
+    }
 }

@@ -8393,13 +8393,16 @@ public final class Bridge {
     // checks the magic refuses the file. Detect the pattern, advertise it as image/gif
     // and rewrite the six header bytes while staging so the target accepts it.
     private static byte[] readHead(ParcelFileDescriptor pfd, int count) {
-        if (pfd == null) {
+        if (pfd == null || count <= 0) {
             return null;
         }
         try {
             byte[] buf = new byte[count];
             int read = android.system.Os.pread(pfd.getFileDescriptor(), buf, 0, count, 0L);
-            return read >= 6 ? buf : null;
+            if (read <= 0) {
+                return null;
+            }
+            return read == count ? buf : java.util.Arrays.copyOf(buf, read);
         } catch (Throwable ignored) {
             return null;
         }
@@ -8426,22 +8429,11 @@ public final class Bridge {
     }
 
     private static String sniffMimeByMagic(ParcelFileDescriptor pfd) {
-        byte[] head = readHead(pfd, 12);
+        byte[] head = readHead(pfd, 32);
         if (head == null) {
             return null;
         }
-        if (head[0] == 0x47 && head[1] == 0x49 && head[2] == 0x46
-                && head[3] == 0x38 && (head[4] == 0x37 || head[4] == 0x39)) {
-            return "image/gif";                      // GIF87a / GIF89a
-        }
-        if (isMangledGif(head, 12)) {
-            return "image/gif";                      // QQ obfuscated sticker GIF
-        }
-        if (head[0] == 0x52 && head[1] == 0x49 && head[2] == 0x46 && head[3] == 0x46
-                && head[8] == 0x57 && head[9] == 0x45 && head[10] == 0x42 && head[11] == 0x50) {
-            return "image/webp";                     // RIFF....WEBP
-        }
-        return null;
+        return CaptureTiming.detectImageMimeFromMagic(head, head.length);
     }
 
     /**
@@ -8452,16 +8444,17 @@ public final class Bridge {
      */
     private static boolean isAnimatedDescriptor(ParcelFileDescriptor pfd) {
         byte[] head = readHead(pfd, 24);
-        if (head == null) {
+        if (head == null || head.length < 6) {
             return false;
         }
         if (head[0] == 0x47 && head[1] == 0x49 && head[2] == 0x46) {
             return true;
         }
-        if (isMangledGif(head, 24)) {
+        if (isMangledGif(head, head.length)) {
             return true;
         }
-        return head[0] == 0x52 && head[1] == 0x49 && head[2] == 0x46 && head[3] == 0x46
+        return head.length >= 21
+                && head[0] == 0x52 && head[1] == 0x49 && head[2] == 0x46 && head[3] == 0x46
                 && head[8] == 0x57 && head[9] == 0x45 && head[10] == 0x42 && head[11] == 0x50
                 && head[12] == 0x56 && head[13] == 0x50 && head[14] == 0x38 && head[15] == 0x58
                 && (head[20] & 0x02) != 0;           // VP8X flags: ANIMATION
@@ -9286,21 +9279,7 @@ public final class Bridge {
     }
 
     private static String detectImageMimeFromHead(byte[] data, int len) {
-        if (data == null || len < 4) return null;
-        if ((data[0] & 0xFF) == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
-            return "image/png";
-        }
-        if ((data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xD8) {
-            return "image/jpeg";
-        }
-        if (data[0] == 'G' && data[1] == 'I' && data[2] == 'F') {
-            return "image/gif";
-        }
-        if (len >= 12 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
-                && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P') {
-            return "image/webp";
-        }
-        return null;
+        return CaptureTiming.detectImageMimeFromMagic(data, len);
     }
 
     private static final class StagedRef {
@@ -9344,6 +9323,7 @@ public final class Bridge {
         if (lowerMime.contains("bmp")) return ".bmp";
         if (lowerMime.contains("heic")) return ".heic";
         if (lowerMime.contains("heif")) return ".heif";
+        if (lowerMime.contains("avif")) return ".avif";
         if (name != null) {
             int dot = name.lastIndexOf('.');
             if (dot > 0 && dot < name.length() - 1) {
@@ -9389,8 +9369,7 @@ public final class Bridge {
             defaultExt = hasAlpha ? ".png" : ".jpg";
             tentativeMime = hasAlpha ? "image/png" : "image/jpeg";
         } else if (filePfd != null && (TextUtils.isEmpty(tentativeMime)
-                || "application/octet-stream".equals(tentativeMime))
-                && (sourceName == null || sourceName.lastIndexOf('.') <= 0)) {
+                || "application/octet-stream".equals(tentativeMime))) {
             String sniffedHead = sniffMimeByMagic(filePfd);
             if (!TextUtils.isEmpty(sniffedHead)) {
                 tentativeMime = sniffedHead;
@@ -9401,7 +9380,8 @@ public final class Bridge {
         if (TextUtils.isEmpty(name)) {
             name = "drag_" + SystemClock.uptimeMillis() + "_" + sStagingSeq.incrementAndGet() + suffix;
         } else {
-            if (name.lastIndexOf('.') <= 0) {
+            if (CaptureTiming.shouldAppendSniffedSuffix(
+                    name, mimeForStagedFile(name, null), tentativeMime)) {
                 name = name + suffix;
             }
             name = name.replaceAll("[/\\\\\\x00-\\x1f]", "_");
@@ -9601,6 +9581,8 @@ public final class Bridge {
             suffix = ".heic";
         } else if (lowerMime.contains("heif")) {
             suffix = ".heif";
+        } else if (lowerMime.contains("avif")) {
+            suffix = ".avif";
         } else if (name != null && name.contains(".")) {
             suffix = name.substring(name.lastIndexOf('.'));
         }
@@ -9791,6 +9773,7 @@ public final class Bridge {
             if (lower.endsWith(".bmp")) return "image/bmp";
             if (lower.endsWith(".heic")) return "image/heic";
             if (lower.endsWith(".heif")) return "image/heif";
+            if (lower.endsWith(".avif")) return "image/avif";
             int dot = lower.lastIndexOf('.');
             if (dot >= 0) {
                 String ext = lower.substring(dot + 1);
@@ -9871,23 +9854,7 @@ public final class Bridge {
     }
 
     private static String detectImageMime(byte[] data) {
-        if (data == null || data.length < 12) {
-            return null;
-        }
-        if ((data[0] & 0xFF) == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
-            return "image/png";
-        }
-        if ((data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xD8) {
-            return "image/jpeg";
-        }
-        if (data[0] == 'G' && data[1] == 'I' && data[2] == 'F') {
-            return "image/gif";
-        }
-        if (data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
-                && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P') {
-            return "image/webp";
-        }
-        return null;
+        return data == null ? null : CaptureTiming.detectImageMimeFromMagic(data, data.length);
     }
 
     private static byte[] compressJpeg(Bitmap bitmap, int maxDimension, int maxBytes) {
@@ -10195,7 +10162,12 @@ public final class Bridge {
             payload.putString("stagedImageUri", imageContentUri.toString());
             intent.putExtra("imageCacheName", imageCacheName);
             intent.putExtra("imageUri", imageContentUri.toString());
-            intent.putExtra("imageFileName", payload.getString("fileName", imageCacheName));
+            String sourceFileName = payload.getString("fileName");
+            String effectiveFileName = (TextUtils.isEmpty(sourceFileName)
+                    || imageCacheName.startsWith(sourceFileName + "."))
+                    ? imageCacheName
+                    : sourceFileName;
+            intent.putExtra("imageFileName", effectiveFileName);
             // The staged file extension is authoritative: a bitmap fallback is always
             // .png even when the source was image/gif, and a .bin file must never be
             // advertised as image/*.
