@@ -16,7 +16,7 @@ import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.SystemClock;
-import android.util.Log;
+import com.github.leaf.hyperportal.util.PortalLog;
 
 import java.io.IOException;
 import java.util.UUID;
@@ -238,7 +238,7 @@ public final class AicrOcrClient {
             } catch (IOException | RemoteException | RuntimeException error) {
                 failure = error instanceof IOException ? error
                         : new IOException("AICR " + stage + "失败：" + error.getMessage(), error);
-                Log.w(TAG, "failed at " + stage, error);
+                PortalLog.w(TAG, "failed at " + stage, error);
             } catch (Throwable error) {
                 failure = new IOException("AICR 图片处理失败", error);
             } finally {
@@ -246,7 +246,7 @@ public final class AicrOcrClient {
                     try {
                         release(service, address);
                     } catch (Throwable error) {
-                        Log.w(TAG, "unable to release AICR connection", error);
+                        PortalLog.w(TAG, "unable to release AICR connection", error);
                         if (failure == null) {
                             failure = new IOException("AICR 连接未能正常释放，请稍后重试", error);
                         } else {
@@ -268,7 +268,7 @@ public final class AicrOcrClient {
         }
 
         private void trace(String state) {
-            Log.i(TAG, "stage=" + state + " elapsed_ms="
+            PortalLog.i(TAG, "stage=" + state + " elapsed_ms="
                     + (SystemClock.elapsedRealtime() - startedAt));
         }
 
@@ -282,7 +282,7 @@ public final class AicrOcrClient {
                 try {
                     context.unbindService(connection);
                 } catch (RuntimeException error) {
-                    Log.w(TAG, "unable to unbind AICR", error);
+                    PortalLog.w(TAG, "unable to unbind AICR", error);
                     if (failure == null) {
                         failure = new IOException("AICR 连接清理失败", error);
                     } else {
@@ -318,7 +318,7 @@ public final class AicrOcrClient {
                     data.enforceInterface(CALLBACK);
                     if (code == 1) {
                         data.readStrongBinder();
-                        Log.i(TAG, "model download callback; no automatic retry");
+                        PortalLog.i(TAG, "model download callback; no automatic retry");
                     } else {
                         data.readString();
                         data.readLong();

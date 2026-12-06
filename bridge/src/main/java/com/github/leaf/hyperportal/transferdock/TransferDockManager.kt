@@ -7,7 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.AtomicFile
 import android.text.TextUtils
-import android.util.Log
+import com.github.leaf.hyperportal.util.PortalLog as Log
 import android.webkit.MimeTypeMap
 import org.json.JSONArray
 import java.io.File

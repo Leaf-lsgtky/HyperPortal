@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import com.github.leaf.hyperportal.util.PortalLog
 
 object HyperPortalPreferences {
     const val ACTION_CONFIG_CHANGED = "com.github.leaf.hyperportal.ACTION_CONFIG_CHANGED"
@@ -12,6 +13,9 @@ object HyperPortalPreferences {
 
     const val KEY_MASTER_SWITCH = "master_switch"
     const val DEFAULT_MASTER_SWITCH = true
+
+    const val KEY_LOG_LEVEL = PortalLog.KEY_LOG_LEVEL
+    const val DEFAULT_LOG_LEVEL = PortalLog.DEFAULT_LEVEL
 
     const val KEY_DRAG_GLOW_ENABLED = "drag_glow_enabled"
     const val DEFAULT_DRAG_GLOW_ENABLED = true
@@ -136,6 +140,7 @@ object HyperPortalPreferences {
 
     data class Config(
         val masterSwitch: Boolean,
+        val logLevel: Int,
         val dragGlowEnabled: Boolean,
         val landscapeTrigger: Boolean,
         val edgeScrollMargin: Int,
@@ -187,6 +192,7 @@ object HyperPortalPreferences {
         }
         return Config(
             masterSwitch = prefs.getBoolean(KEY_MASTER_SWITCH, DEFAULT_MASTER_SWITCH),
+            logLevel = PortalLog.normalizeLevel(prefs.getInt(KEY_LOG_LEVEL, DEFAULT_LOG_LEVEL)),
             dragGlowEnabled = prefs.getBoolean(KEY_DRAG_GLOW_ENABLED, DEFAULT_DRAG_GLOW_ENABLED),
             landscapeTrigger = prefs.getBoolean(KEY_LANDSCAPE_TRIGGER, DEFAULT_LANDSCAPE_TRIGGER),
             edgeScrollMargin = prefs.getInt(KEY_EDGE_SCROLL_MARGIN, DEFAULT_EDGE_SCROLL_MARGIN),
@@ -234,6 +240,13 @@ object HyperPortalPreferences {
 
     fun setMasterSwitch(context: Context, enabled: Boolean) {
         getPrefs(context).edit { putBoolean(KEY_MASTER_SWITCH, enabled) }
+        notifyChanged(context)
+    }
+
+    fun setLogLevel(context: Context, level: Int) {
+        val normalized = PortalLog.normalizeLevel(level)
+        getPrefs(context).edit { putInt(KEY_LOG_LEVEL, normalized) }
+        PortalLog.setLevel(normalized)
         notifyChanged(context)
     }
 
@@ -464,6 +477,7 @@ object HyperPortalPreferences {
             val cfg = getConfig(context)
             val intent = Intent(ACTION_CONFIG_CHANGED)
             intent.putExtra(KEY_MASTER_SWITCH, cfg.masterSwitch)
+            intent.putExtra(KEY_LOG_LEVEL, cfg.logLevel)
             intent.putExtra(KEY_DRAG_GLOW_ENABLED, cfg.dragGlowEnabled)
             intent.putExtra(KEY_LANDSCAPE_TRIGGER, cfg.landscapeTrigger)
             intent.putExtra(KEY_EDGE_SCROLL_MARGIN, cfg.edgeScrollMargin)

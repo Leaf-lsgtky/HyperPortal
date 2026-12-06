@@ -48,7 +48,7 @@ import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
-import android.util.Log;
+import com.github.leaf.hyperportal.util.PortalLog;
 import android.util.TypedValue;
 import android.view.ActionMode;
 import android.view.Display;
@@ -194,6 +194,7 @@ public final class Bridge {
                     && config.containsKey("touch_slop")
                     && config.containsKey("immediate_drag_shadow")
                     && config.containsKey("long_press_haptic")
+                    && config.containsKey(PortalLog.KEY_LOG_LEVEL)
                     && config.containsKey("gesture_blacklist");
             sLastConfigCheckTime = complete ? SystemClock.uptimeMillis() : 0;
             ensureConfig(context);
@@ -209,6 +210,9 @@ public final class Bridge {
         if (intent == null) {
             return false;
         }
+        if (intent.hasExtra(PortalLog.KEY_LOG_LEVEL)) {
+            PortalLog.setLevel(intent.getIntExtra(PortalLog.KEY_LOG_LEVEL, PortalLog.DEFAULT_LEVEL));
+        }
         String pos = intent.getStringExtra("position");
         if (pos == null) {
             pos = intent.getStringExtra("trigger_position");
@@ -216,7 +220,7 @@ public final class Bridge {
         boolean hasPosition = "right".equals(pos) || "bottom".equals(pos) || "top".equals(pos);
         if (hasPosition) {
             if (!pos.equals(sTriggerPosition)) {
-                Log.i(TAG, "trigger position pushed: " + sTriggerPosition + " -> " + pos);
+                PortalLog.i(TAG, "trigger position pushed: " + sTriggerPosition + " -> " + pos);
             }
             sTriggerPosition = pos;
         }
@@ -289,7 +293,8 @@ public final class Bridge {
                     // "these are not the user's settings"; never apply them.
                     if (sysUiConfig != null && sysUiConfig.getBoolean("config_ready", false)
                             && sysUiConfig.containsKey("immediate_drag_shadow")
-                            && sysUiConfig.containsKey("long_press_haptic")) {
+                            && sysUiConfig.containsKey("long_press_haptic")
+                            && sysUiConfig.containsKey(PortalLog.KEY_LOG_LEVEL)) {
                         res = sysUiConfig;
                         authoritative = true;
                     }
@@ -333,7 +338,7 @@ public final class Bridge {
                 applyConfig(config);
                 sLastConfigCheckTime = SystemClock.uptimeMillis();
                 sLastConfigFailTime = 0;
-                Log.d(TAG, "config refreshed async: master=" + sMasterSwitch
+                PortalLog.d(TAG, "config refreshed async: master=" + sMasterSwitch
                         + " duration=" + sLongPressDurationMs + " radius=" + sTouchSlopDp
                         + " threshold=" + sTriggerThreshold + " took=" + elapsed + "ms");
             } finally {
@@ -344,6 +349,9 @@ public final class Bridge {
 
     /** Apply only keys present: system_server's snapshots carry edge settings only. */
     private static void applyConfig(Bundle config) {
+        if (config.containsKey(PortalLog.KEY_LOG_LEVEL)) {
+            PortalLog.setLevel(config.getInt(PortalLog.KEY_LOG_LEVEL, PortalLog.DEFAULT_LEVEL));
+        }
         if (config.containsKey("master_switch")) sMasterSwitch = config.getBoolean("master_switch", true);
         if (config.containsKey("landscape_trigger")) sLandscapeTrigger = config.getBoolean("landscape_trigger", false);
         if (config.containsKey("long_press_duration")) sLongPressDurationMs = config.getInt("long_press_duration", 800);
@@ -456,7 +464,7 @@ public final class Bridge {
             // system_server sends this together with every drag-state change and
             // knows the real trigger edge even while HyperPortal is frozen.
             applyPushedConfig(intent);
-            Log.i(TAG, "shadow receiver state=" + state + " pos=" + sTriggerPosition);
+            PortalLog.i(TAG, "shadow receiver state=" + state + " pos=" + sTriggerPosition);
             if (state == 0) {
                 cancelShadowMorphAnimator();
                 return;
@@ -488,7 +496,7 @@ public final class Bridge {
     private static final Runnable sTiltTimeout = new Runnable() {
         @Override
         public void run() {
-            Log.w(TAG, "tilt timeout, restoring");
+            PortalLog.w(TAG, "tilt timeout, restoring");
             hideTiltEffect();
         }
     };
@@ -599,7 +607,7 @@ public final class Bridge {
 
     static {
         try {
-            Log.i(TAG, "Bridge loaded (scroll-gated) pid=" + android.os.Process.myPid()
+            PortalLog.i(TAG, "Bridge loaded (scroll-gated) pid=" + android.os.Process.myPid()
                     + " uid=" + android.os.Process.myUid()
                     + " (classes2.dex)");
         } catch (Throwable ignored) {
@@ -638,9 +646,9 @@ public final class Bridge {
                 context.registerReceiver(sShadowReceiver, filter);
             }
             sShadowReceiverRegistered = true;
-            Log.i(TAG, "shadow state receiver registered");
+            PortalLog.i(TAG, "shadow state receiver registered");
         } catch (Throwable throwable) {
-            Log.w(TAG, "register shadow receiver failed", throwable);
+            PortalLog.w(TAG, "register shadow receiver failed", throwable);
         }
     }
 
@@ -780,7 +788,7 @@ public final class Bridge {
                         Object pendingContent = sPendingContent;
                         sPendingPayload = null;
                         sPendingContent = null;
-                        Log.i(TAG, "pending drag starts on move");
+                        PortalLog.i(TAG, "pending drag starts on move");
                         forwardToPortal(pending, pendingContent, true);
                     }
                 } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
@@ -794,7 +802,7 @@ public final class Bridge {
                             && (sGestureState.get() == STATE_DRAGGING || sActiveDragView != null)) {
                         // During active system drag, touch UP/CANCEL must NOT destroy drag context!
                         // System DragEvent.ACTION_DRAG_ENDED handles lifecycle cleanup.
-                        Log.d(TAG, "ignore touch up/cancel while dragging");
+                        PortalLog.d(TAG, "ignore touch up/cancel while dragging");
                         return;
                     }
                     cancelShadowMorphAnimator();
@@ -805,14 +813,14 @@ public final class Bridge {
                     sPendingGeneration = -1;
                     sGestureState.set(STATE_IDLE);
                     if (sPendingPayload != null) {
-                        Log.i(TAG, "pending drag cancelled on up/cancel");
+                        PortalLog.i(TAG, "pending drag cancelled on up/cancel");
                         sPendingPayload = null;
                         sPendingContent = null;
                     }
                 }
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "ping failed", throwable);
+            PortalLog.w(TAG, "ping failed", throwable);
         } finally {
             Trace.endSection();
         }
@@ -925,11 +933,11 @@ public final class Bridge {
             sAnchorSnapshot = new AnchorSnapshot(
                     sGestureGeneration, primary, decor, topRoot, globals.size(),
                     left, top, w, h, localX, localY, snapText, hadSel, drawableId, isWeb);
-            Log.d(TAG, "anchor captured view=" + primary.getClass().getSimpleName()
+            PortalLog.d(TAG, "anchor captured view=" + primary.getClass().getSimpleName()
                     + " local=(" + (int) localX + "," + (int) localY + ")"
                     + " win=" + globals.size() + " web=" + isWeb);
         } catch (Throwable throwable) {
-            Log.d(TAG, "capturePreLongPressAnchor failed: " + throwable);
+            PortalLog.d(TAG, "capturePreLongPressAnchor failed: " + throwable);
         } finally {
             Trace.endSection();
         }
@@ -975,7 +983,7 @@ public final class Bridge {
         Bundle content = preExtract(touchTarget, 3, false);
         if (content == null || !isBundleMeaningful(content)) {
             View nonComposeTarget = findDeepTouchView(root, rawX, rawY, true /* skipCompose */);
-            Log.i(TAG, "extractLive pass-through: "
+            PortalLog.i(TAG, "extractLive pass-through: "
                     + (nonComposeTarget == null ? "null" : nonComposeTarget.getClass().getName()));
             if (nonComposeTarget != null && nonComposeTarget != touchTarget) {
                 touchTarget = nonComposeTarget;
@@ -989,7 +997,7 @@ public final class Bridge {
         if ((content == null || !isBundleMeaningful(content)) && isWeChat(root)) {
             View wechatMsgView = findWeChatViewUnderTouch(root, rawX, rawY);
             if (wechatMsgView != null) {
-                Log.i(TAG, "extractLive hit WeChat message view: " + wechatMsgView.getClass().getName());
+                PortalLog.i(TAG, "extractLive hit WeChat message view: " + wechatMsgView.getClass().getName());
                 touchTarget = wechatMsgView;
                 outTarget[0] = touchTarget;
                 if (isVoiceRecordControl(touchTarget)) {
@@ -1068,7 +1076,7 @@ public final class Bridge {
             return extractLiveAtPoint(root, rawX, rawY, outTarget);
         }
 
-        Log.i(TAG, "anchor anomaly mode=" + mode
+        PortalLog.i(TAG, "anchor anomaly mode=" + mode
                 + " winChanged=" + windowChanged
                 + " hitReplaced=" + hitReplaced
                 + " viewDrifted=" + viewDrifted
@@ -1250,18 +1258,18 @@ public final class Bridge {
             if (content == VOICE_SKIP_BUNDLE) {
                 sMainHandler.removeCallbacks(sCustomLongPressRunnable);
                 sGestureState.set(STATE_PROCESSED);
-                Log.i(TAG, "aesLongPress: skip voice record control");
+                PortalLog.i(TAG, "aesLongPress: skip voice record control");
                 return false;
             }
             if (content == null || !isBundleMeaningful(content)) {
                 sMainHandler.removeCallbacks(sCustomLongPressRunnable);
                 if (sWebAwaitingGeneration == sGestureGeneration) {
-                    Log.i(TAG, "aesLongPress: awaiting async webview extraction took="
+                    PortalLog.i(TAG, "aesLongPress: awaiting async webview extraction took="
                             + (SystemClock.uptimeMillis() - startedAt) + "ms");
                     sGestureState.set(STATE_IDLE);
                     return true;
                 }
-                Log.i(TAG, "aesLongPress: no real content found took="
+                PortalLog.i(TAG, "aesLongPress: no real content found took="
                         + (SystemClock.uptimeMillis() - startedAt) + "ms");
                 sGestureState.set(STATE_PROCESSED);
                 return false;
@@ -1276,7 +1284,7 @@ public final class Bridge {
             if (touchTarget.isAttachedToWindow()) {
                 sLastTouchView = touchTarget;
             }
-            Log.i(TAG, "aesLongPress hit type=" + content.getInt("catchType", 0)
+            PortalLog.i(TAG, "aesLongPress hit type=" + content.getInt("catchType", 0)
                     + " text=" + content.getString("viewContent")
                     + " bitmap=" + describeBitmap(content)
                     + " took=" + (SystemClock.uptimeMillis() - startedAt) + "ms");
@@ -1284,7 +1292,7 @@ public final class Bridge {
             onRecognitionSucceeded(touchTarget, content, null);
             return true;
         } catch (Throwable throwable) {
-            Log.w(TAG, "handleAesLongPress failed", throwable);
+            PortalLog.w(TAG, "handleAesLongPress failed", throwable);
             sGestureState.set(STATE_PROCESSED);
             return false;
         }
@@ -1316,14 +1324,14 @@ public final class Bridge {
                 sGestureState.set(STATE_PROCESSED);
                 return;
             }
-            Log.i(TAG, "customLongPress fallback triggered at " + sDownRawX + "," + sDownRawY
+            PortalLog.i(TAG, "customLongPress fallback triggered at " + sDownRawX + "," + sDownRawY
                     + " after " + (startedAt - sDownAt) + "ms");
 
             View[] outTarget = new View[1];
             Bundle content = extractWithAnchorAndDrift(root, sDownRawX, sDownRawY, outTarget);
             View touchTarget = outTarget[0] != null ? outTarget[0] : root;
             if (content == VOICE_SKIP_BUNDLE) {
-                Log.i(TAG, "customLongPress: skip voice record control");
+                PortalLog.i(TAG, "customLongPress: skip voice record control");
                 sGestureState.set(STATE_PROCESSED);
                 return;
             }
@@ -1331,18 +1339,18 @@ public final class Bridge {
             // USER EXPLICIT CONSTRAINT: "不要全量兜底截屏"
             if (content == null || !isBundleMeaningful(content)) {
                 if (sWebAwaitingGeneration == sGestureGeneration) {
-                    Log.i(TAG, "customLongPress: awaiting async webview extraction"
+                    PortalLog.i(TAG, "customLongPress: awaiting async webview extraction"
                             + " took=" + (SystemClock.uptimeMillis() - startedAt) + "ms");
                     sGestureState.set(STATE_IDLE);
                     return;
                 }
-                Log.i(TAG, "customLongPress: no real content found, aborting drag (no fallback screenshot)"
+                PortalLog.i(TAG, "customLongPress: no real content found, aborting drag (no fallback screenshot)"
                         + " took=" + (SystemClock.uptimeMillis() - startedAt) + "ms");
                 sGestureState.set(STATE_PROCESSED);
                 return;
             }
 
-            Log.i(TAG, "customLongPress: hit real content! type=" + content.getInt("catchType", 0)
+            PortalLog.i(TAG, "customLongPress: hit real content! type=" + content.getInt("catchType", 0)
                     + " text=" + content.getString("viewContent")
                     + " bitmap=" + describeBitmap(content)
                     + " took=" + (SystemClock.uptimeMillis() - startedAt) + "ms");
@@ -1360,7 +1368,7 @@ public final class Bridge {
             dismissTextSelectionUi(touchTarget);
             onRecognitionSucceeded(touchTarget, content, null);
         } catch (Throwable throwable) {
-            Log.w(TAG, "onCustomLongPressTriggered failed", throwable);
+            PortalLog.w(TAG, "onCustomLongPressTriggered failed", throwable);
             sGestureState.set(STATE_PROCESSED);
         }
     }
@@ -1377,20 +1385,20 @@ public final class Bridge {
             // deliverContent() cancels it once a real payload has been accepted.
             long elapsed = SystemClock.uptimeMillis() - sDownAt;
             if (sDownAt > 0 && elapsed < (sLongPressDurationMs - 100)) {
-                Log.w(TAG, "recordTouch arrived too early (" + elapsed + "ms < " + sLongPressDurationMs
+                PortalLog.w(TAG, "recordTouch arrived too early (" + elapsed + "ms < " + sLongPressDurationMs
                         + "ms), ignoring premature AES trigger");
                 return false;
             }
             if (sTriggeredGeneration == sGestureGeneration
                     || sDragStartedGeneration == sGestureGeneration
                     || sPendingPayload != null || sGestureState.get() != STATE_IDLE) {
-                Log.d(TAG, "recordTouch ignored (custom engine active or already triggered)");
+                PortalLog.d(TAG, "recordTouch ignored (custom engine active or already triggered)");
                 return false;
             }
             // Once the drag circle has been left, this gesture cannot start
             // another native extraction.
             if (sMovedSinceDown) {
-                Log.i(TAG, "recordTouch ignored: finger moved beyond slop before long press");
+                PortalLog.i(TAG, "recordTouch ignored: finger moved beyond slop before long press");
                 return false;
             }
             sLastTouchPoint = first;
@@ -1398,11 +1406,11 @@ public final class Bridge {
                 sLastTouchView = view;
             }
             sLastTouchAt = SystemClock.uptimeMillis();
-            Log.i(TAG, "longPress first=" + first + " second=" + second
+            PortalLog.i(TAG, "longPress first=" + first + " second=" + second
                     + " view=" + (sLastTouchView == null ? "null" : sLastTouchView.getClass().getName()));
             return true;
         } catch (Throwable throwable) {
-            Log.w(TAG, "recordTouch failed", throwable);
+            PortalLog.w(TAG, "recordTouch failed", throwable);
             return false;
         }
     }
@@ -1422,14 +1430,14 @@ public final class Bridge {
             int kind = viewKind(view);
             if (kind != VIEW_KIND_NORMAL) {
                 String name = view.getClass().getName();
-                Log.i(TAG, "special host "
+                PortalLog.i(TAG, "special host "
                         + (kind == VIEW_KIND_COMPOSE ? "compose"
                         : (kind == VIEW_KIND_WEBVIEW ? "webview" : "customCell"))
                         + " " + name);
                 return false;
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "shouldHandleAsViewGroup failed", throwable);
+            PortalLog.w(TAG, "shouldHandleAsViewGroup failed", throwable);
         }
         return view instanceof android.view.ViewGroup;
     }
@@ -1648,14 +1656,14 @@ public final class Bridge {
         try {
             View webView = findWebViewAt(root, rawX, rawY);
             if (webView != null) {
-                Log.i(TAG, "prefetch found " + webView.getClass().getName()
+                PortalLog.i(TAG, "prefetch found " + webView.getClass().getName()
                         + " at " + rawX + "," + rawY);
                 prefetchWebView(webView, rawX, rawY);
             } else {
-                Log.d(TAG, "prefetch no webview at " + rawX + "," + rawY);
+                PortalLog.d(TAG, "prefetch no webview at " + rawX + "," + rawY);
             }
         } catch (Throwable throwable) {
-            Log.d(TAG, "prefetchWebViewAt failed: " + throwable);
+            PortalLog.d(TAG, "prefetchWebViewAt failed: " + throwable);
         } finally {
             Trace.endSection();
         }
@@ -1812,7 +1820,7 @@ public final class Bridge {
                 }
             }
         } catch (Throwable throwable) {
-            Log.d(TAG, "prefetchWebView failed: " + throwable);
+            PortalLog.d(TAG, "prefetchWebView failed: " + throwable);
         }
     }
 
@@ -1921,7 +1929,7 @@ public final class Bridge {
                 cache.inFlight = false;
                 cache.ready = true;
                 cache.timestamp = SystemClock.uptimeMillis();
-                Log.i(TAG, "webview hit text len=" + cache.text.length()
+                PortalLog.i(TAG, "webview hit text len=" + cache.text.length()
                         + " inArticle=" + cache.isInArticle + " font=" + cache.fontSize);
                 onWebCacheReady(webView, cache);
                 return;
@@ -1935,13 +1943,13 @@ public final class Bridge {
                     cache.imagePendingDownload = true;
                     cache.inFlight = false;
                     cache.ready = true;
-                    Log.i(TAG, "webview pre-anchor imgSrc cached (download deferred): " + imgSrc);
+                    PortalLog.i(TAG, "webview pre-anchor imgSrc cached (download deferred): " + imgSrc);
                     return;
                 }
                 cache.imagePendingDownload = false;
                 cache.inFlight = true;
                 cache.ready = false;
-                Log.i(TAG, "webview hit imgSrc=" + imgSrc
+                PortalLog.i(TAG, "webview hit imgSrc=" + imgSrc
                         + " rect=" + cache.rectW + "x" + cache.rectH);
                 startFetchWebImage(webView, cache, imgSrc);
                 return;
@@ -1952,7 +1960,7 @@ public final class Bridge {
                 cache.inFlight = false;
                 cache.ready = true;
                 cache.timestamp = SystemClock.uptimeMillis();
-                Log.i(TAG, "webview fallback text len=" + cache.text.length());
+                PortalLog.i(TAG, "webview fallback text len=" + cache.text.length());
                 onWebCacheReady(webView, cache);
                 return;
             }
@@ -1962,7 +1970,7 @@ public final class Bridge {
         } catch (Throwable throwable) {
             cache.inFlight = false;
             cache.ready = true;
-            Log.d(TAG, "webview callback failed: " + throwable);
+            PortalLog.d(TAG, "webview callback failed: " + throwable);
         }
     }
 
@@ -2005,7 +2013,7 @@ public final class Bridge {
                     }
                 }
             } catch (Throwable throwable) {
-                Log.d(TAG, "downloadWebImageBytes failed: " + throwable);
+                PortalLog.d(TAG, "downloadWebImageBytes failed: " + throwable);
             }
 
             final Bitmap finalBitmap = decoded != null ? toSoftwareBitmap(decoded) : null;
@@ -2025,7 +2033,7 @@ public final class Bridge {
                 cache.inFlight = false;
                 cache.ready = true;
                 cache.timestamp = SystemClock.uptimeMillis();
-                Log.i(TAG, "webview img ready bitmap="
+                PortalLog.i(TAG, "webview img ready bitmap="
                         + (bmp == null ? "null" : (bmp.getWidth() + "x" + bmp.getHeight()))
                         + " animated=" + (finalAnimatedPath != null)
                         + " src=" + imgSrc);
@@ -2089,7 +2097,7 @@ public final class Bridge {
                 }
             }
         } catch (Throwable throwable) {
-            Log.d(TAG, "downloadWebImageBytes error for " + imgSrc + ": " + throwable);
+            PortalLog.d(TAG, "downloadWebImageBytes error for " + imgSrc + ": " + throwable);
         }
         return null;
     }
@@ -2183,11 +2191,11 @@ public final class Bridge {
                 sLastTouchView = webView;
             }
             dismissTextSelectionUi(webView);
-            Log.i(TAG, "async webview ready -> delivering catchType=" + bundle.getInt("catchType", 0)
+            PortalLog.i(TAG, "async webview ready -> delivering catchType=" + bundle.getInt("catchType", 0)
                     + " moved=" + sMovedSinceDown + " immediate=" + sImmediateDragShadow);
             onRecognitionSucceeded(webView, bundle, null);
         } catch (Throwable throwable) {
-            Log.w(TAG, "onWebCacheReady failed", throwable);
+            PortalLog.w(TAG, "onWebCacheReady failed", throwable);
         }
     }
 
@@ -2241,14 +2249,14 @@ public final class Bridge {
             cache.ready = false;
             sWebAwaitingGeneration = sGestureGeneration;
             sWebAwaitingViewRef = new WeakReference<>(target);
-            Log.i(TAG, "webViewBundle: starting deferred image download src=" + cache.src);
+            PortalLog.i(TAG, "webViewBundle: starting deferred image download src=" + cache.src);
             startFetchWebImage(target, cache, cache.src);
             return null;
         }
         if (cache.inFlight && !cache.ready) {
             sWebAwaitingGeneration = sGestureGeneration;
             sWebAwaitingViewRef = new WeakReference<>(target);
-            Log.i(TAG, "webViewBundle: async extraction in-flight for " + target.getClass().getName());
+            PortalLog.i(TAG, "webViewBundle: async extraction in-flight for " + target.getClass().getName());
             return null;
         }
         return buildBundleFromWebCache(cache);
@@ -2314,12 +2322,12 @@ public final class Bridge {
                 config = getPageConfig.invoke(manager, token);
             } catch (Throwable throwable) {
                 // AES service is not running: fall through to synthetic config.
-                Log.w(TAG, "system PageConfig unavailable: "
+                PortalLog.w(TAG, "system PageConfig unavailable: "
                         + throwable.getClass().getSimpleName() + ": " + throwable.getMessage());
             }
             return augment(config);
         } catch (Throwable throwable) {
-            Log.w(TAG, "getPageConfig failed", throwable);
+            PortalLog.w(TAG, "getPageConfig failed", throwable);
             return null;
         }
     }
@@ -2329,7 +2337,7 @@ public final class Bridge {
         Class<?> pageConfigClass = Class.forName("miui.contentcatcher.sdk.data.PageConfig");
         if (config == null) {
             config = pageConfigClass.newInstance();
-            Log.i(TAG, "synthesised PageConfig (AES service absent)");
+            PortalLog.i(TAG, "synthesised PageConfig (AES service absent)");
         }
 
         Object featuresObject = null;
@@ -2350,7 +2358,7 @@ public final class Bridge {
 
         addFeature(features, "pick_mode", "text_pick", "NativeTextCatcher");
         addFeature(features, "image_pick_mode", "image_pick", "ImageViewCatcher");
-        Log.i(TAG, "PageConfig features=" + features.size());
+        PortalLog.i(TAG, "PageConfig features=" + features.size());
         return config;
     }
 
@@ -2412,7 +2420,7 @@ public final class Bridge {
             if (isWeChat(view)) {
                 Bundle wechatFile = extractWeChatFile(view);
                 if (wechatFile != null && isBundleMeaningful(wechatFile)) {
-                    Log.i(TAG, "preExtract hit WeChat file: " + wechatFile.getString("fileName"));
+                    PortalLog.i(TAG, "preExtract hit WeChat file: " + wechatFile.getString("fileName"));
                     return wechatFile;
                 }
             }
@@ -2431,13 +2439,13 @@ public final class Bridge {
                 if (needsAnimatedProbe(view, result)) {
                     attachAnimatedSource(view, result);
                 }
-                Log.d(TAG, "preExtract hit type=" + result.getInt("catchType", 0)
+                PortalLog.d(TAG, "preExtract hit type=" + result.getInt("catchType", 0)
                         + " view=" + view.getClass().getName());
                 return result;
             }
             return null;
         } catch (Throwable throwable) {
-            Log.w(TAG, "preExtract failed", throwable);
+            PortalLog.w(TAG, "preExtract failed", throwable);
             return null;
         }
     }
@@ -2537,7 +2545,7 @@ public final class Bridge {
                     if (preview != null) {
                         bundle.putParcelable("viewBitmap", preview);
                     }
-                    Log.i(TAG, "weibo remote image url hit " + remoteUrl);
+                    PortalLog.i(TAG, "weibo remote image url hit " + remoteUrl);
                     return bundle;
                 }
                 return null;
@@ -2616,11 +2624,11 @@ public final class Bridge {
                 } catch (Throwable ignored) {
                 }
             }
-            Log.i(TAG, "file hit " + name + " size=" + bundle.getLong("fileSize", -1)
+            PortalLog.i(TAG, "file hit " + name + " size=" + bundle.getLong("fileSize", -1)
                     + " preview=" + describeBitmap(bundle));
             return bundle;
         } catch (Throwable throwable) {
-            Log.d(TAG, "extractFile failed: " + throwable);
+            PortalLog.d(TAG, "extractFile failed: " + throwable);
             return null;
         }
     }
@@ -3019,7 +3027,7 @@ public final class Bridge {
             }
             return pfd;
         } catch (Throwable throwable) {
-            Log.d(TAG, "openPfd failed: " + throwable);
+            PortalLog.d(TAG, "openPfd failed: " + throwable);
             return null;
         }
     }
@@ -3081,18 +3089,18 @@ public final class Bridge {
             }
             Bundle result = extractContentColorOS(view, flags | 2);
             if (result != null && isBundleMeaningful(result)) {
-                Log.i(TAG, "enhance hit " + result.getString("viewContent", "")
+                PortalLog.i(TAG, "enhance hit " + result.getString("viewContent", "")
                         + " catchType=" + result.getInt("catchType", 0)
                         + " bitmap=" + describeBitmap(result)
                         + " view=" + view.getClass().getName());
                 return result;
             }
-            Log.i(TAG, "enhance miss view=" + (view == null ? "null" : view.getClass().getName())
+            PortalLog.i(TAG, "enhance miss view=" + (view == null ? "null" : view.getClass().getName())
                     + " flags=" + flags
                     + " origin=" + (origin == null ? "null" : origin.getString("viewContent")));
             return sanitizeBundle(origin);
         } catch (Throwable throwable) {
-            Log.w(TAG, "enhance failed", throwable);
+            PortalLog.w(TAG, "enhance failed", throwable);
             return sanitizeBundle(origin);
         }
     }
@@ -3123,7 +3131,7 @@ public final class Bridge {
         String text = bundle.getString("viewContent");
         if (!TextUtils.isEmpty(text)) {
             if (!isMeaningfulUserText(text)) {
-                Log.i(TAG, "sanitized junk text from origin: '" + text + "'");
+                PortalLog.i(TAG, "sanitized junk text from origin: '" + text + "'");
                 bundle.remove("viewContent");
                 if (bundle.getParcelable("viewBitmap") == null
                         && bundle.getParcelable("filePfd") == null
@@ -3153,7 +3161,7 @@ public final class Bridge {
                     Bundle b = new Bundle();
                     b.putParcelable("viewBitmap", toSoftwareBitmap(viewerBitmap));
                     b.putInt("catchType", 2);
-                    Log.i(TAG, "telegram hit viewer photo " + viewerBitmap.getWidth() + "x" + viewerBitmap.getHeight());
+                    PortalLog.i(TAG, "telegram hit viewer photo " + viewerBitmap.getWidth() + "x" + viewerBitmap.getHeight());
                     return b;
                 }
             }
@@ -3163,7 +3171,7 @@ public final class Bridge {
             Rect photoRect = wantBitmap ? telegramPhotoRect(view) : null;
             boolean onPhoto = photoRect != null && rectContainsLocalPoint(view, photoRect, rawX, rawY);
             if (photoRect != null) {
-                Log.i(TAG, "telegram photoRect=" + photoRect.toShortString() + " onPhoto=" + onPhoto);
+                PortalLog.i(TAG, "telegram photoRect=" + photoRect.toShortString() + " onPhoto=" + onPhoto);
             } else {
                 logTelegramDiagnostics(view);
             }
@@ -3173,7 +3181,7 @@ public final class Bridge {
                     Bundle b = new Bundle();
                     b.putParcelable("viewBitmap", toSoftwareBitmap(bmp));
                     b.putInt("catchType", 2);
-                    Log.i(TAG, "telegram hit photo (touch on image) " + bmp.getWidth() + "x" + bmp.getHeight());
+                    PortalLog.i(TAG, "telegram hit photo (touch on image) " + bmp.getWidth() + "x" + bmp.getHeight());
                     return b;
                 }
             } else if (wantBitmap && photoRect == null) {
@@ -3183,14 +3191,14 @@ public final class Bridge {
                 Rect textRect = telegramTextRect(view);
                 if (textRect != null) {
                     boolean onText = rectContainsLocalPoint(view, textRect, rawX, rawY);
-                    Log.i(TAG, "telegram textRect=" + textRect.toShortString() + " onText=" + onText);
+                    PortalLog.i(TAG, "telegram textRect=" + textRect.toShortString() + " onText=" + onText);
                     if (!onText) {
                         Bitmap bmp = extractTelegramBitmap(view);
                         if (bmp != null && !bmp.isRecycled() && bmp.getWidth() >= 60 && bmp.getHeight() >= 60) {
                             Bundle b = new Bundle();
                             b.putParcelable("viewBitmap", toSoftwareBitmap(bmp));
                             b.putInt("catchType", 2);
-                            Log.i(TAG, "telegram hit photo (touch outside text block) "
+                            PortalLog.i(TAG, "telegram hit photo (touch outside text block) "
                                     + bmp.getWidth() + "x" + bmp.getHeight());
                             return b;
                         }
@@ -3204,7 +3212,7 @@ public final class Bridge {
                     Bundle b = new Bundle();
                     b.putString("viewContent", text);
                     b.putInt("catchType", 1);
-                    Log.i(TAG, "telegram hit text=" + text.length() + " chars");
+                    PortalLog.i(TAG, "telegram hit text=" + text.length() + " chars");
                     return b;
                 }
             }
@@ -3215,12 +3223,12 @@ public final class Bridge {
                     Bundle b = new Bundle();
                     b.putParcelable("viewBitmap", toSoftwareBitmap(bmp));
                     b.putInt("catchType", 2);
-                    Log.i(TAG, "telegram hit photo " + bmp.getWidth() + "x" + bmp.getHeight());
+                    PortalLog.i(TAG, "telegram hit photo " + bmp.getWidth() + "x" + bmp.getHeight());
                     return b;
                 }
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "extractTelegramContent failed", throwable);
+            PortalLog.w(TAG, "extractTelegramContent failed", throwable);
         }
         return null;
     }
@@ -3231,7 +3239,7 @@ public final class Bridge {
      */
     private static void logTelegramDiagnostics(View view) {
         try {
-            Log.i(TAG, "telegram diag cell=" + view.getClass().getName()
+            PortalLog.i(TAG, "telegram diag cell=" + view.getClass().getName()
                     + " size=" + view.getWidth() + "x" + view.getHeight());
             for (Class<?> c = view.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
                 for (Field f : c.getDeclaredFields()) {
@@ -3243,19 +3251,19 @@ public final class Bridge {
                             try {
                                 f.setAccessible(true);
                                 Object v = f.getType() == int.class ? (Object) f.getInt(view) : (Object) f.getFloat(view);
-                                Log.i(TAG, "   cell." + f.getName() + "=" + v);
+                                PortalLog.i(TAG, "   cell." + f.getName() + "=" + v);
                             } catch (Throwable ignored) {
                             }
                         }
                         continue;
                     }
                     if (!type.contains("ImageReceiver") && !type.contains("image")) continue;
-                    Log.i(TAG, "telegram diag field " + c.getSimpleName() + "." + f.getName() + " : " + type);
+                    PortalLog.i(TAG, "telegram diag field " + c.getSimpleName() + "." + f.getName() + " : " + type);
                     try {
                         f.setAccessible(true);
                         Object receiver = f.get(view);
                         if (receiver == null) {
-                            Log.i(TAG, "   (null)");
+                            PortalLog.i(TAG, "   (null)");
                             continue;
                         }
                         StringBuilder sb = new StringBuilder("   recv");
@@ -3263,13 +3271,13 @@ public final class Bridge {
                             sb.append(' ').append(rn).append('=').append(floatFieldOf(receiver, rn));
                         }
                         sb.append(" bitmap=").append(describeReceiverBitmap(receiver));
-                        Log.i(TAG, sb.toString());
+                        PortalLog.i(TAG, sb.toString());
                     } catch (Throwable ignored) {
                     }
                 }
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "logTelegramDiagnostics failed", throwable);
+            PortalLog.w(TAG, "logTelegramDiagnostics failed", throwable);
         }
     }
 
@@ -3325,7 +3333,7 @@ public final class Bridge {
                 }
             }
             if (outer == null) {
-                Log.i(TAG, "telegram viewer: no outer PhotoViewer found");
+                PortalLog.i(TAG, "telegram viewer: no outer PhotoViewer found");
                 return null;
             }
             Bitmap best = null;
@@ -3345,7 +3353,7 @@ public final class Bridge {
             }
             return best;
         } catch (Throwable throwable) {
-            Log.w(TAG, "extractTelegramViewerBitmap failed", throwable);
+            PortalLog.w(TAG, "extractTelegramViewerBitmap failed", throwable);
             return null;
         }
     }
@@ -3512,12 +3520,12 @@ public final class Bridge {
                 ext = title.substring(title.lastIndexOf('.') + 1);
             }
 
-            Log.i(TAG, "extractWeChatFile meta: title=" + title + " ext=" + ext + " len=" + totalLen + " md5=" + md5);
+            PortalLog.i(TAG, "extractWeChatFile meta: title=" + title + " ext=" + ext + " len=" + totalLen + " md5=" + md5);
 
             // 3. Search for physical file in WeChat internal and external storage
             File file = findWeChatPhysicalFile(ctx, title, ext, totalLen, md5);
             if (file == null || !file.isFile() || file.length() <= 0) {
-                Log.w(TAG, "extractWeChatFile: physical file not found on disk for title=" + title);
+                PortalLog.w(TAG, "extractWeChatFile: physical file not found on disk for title=" + title);
                 sMainHandler.post(() -> {
                     try {
                         Toast.makeText(ctx, "请先在微信中下载该文件", Toast.LENGTH_SHORT).show();
@@ -3526,7 +3534,7 @@ public final class Bridge {
                 return null;
             }
 
-            Log.i(TAG, "extractWeChatFile hit file=" + file.getAbsolutePath() + " (" + file.length() + " bytes)");
+            PortalLog.i(TAG, "extractWeChatFile hit file=" + file.getAbsolutePath() + " (" + file.length() + " bytes)");
 
             // 4. Open ParcelFileDescriptor
             ParcelFileDescriptor pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
@@ -3558,23 +3566,23 @@ public final class Bridge {
             try {
                 View bubble = findWeChatBubbleView(view);
                 if (bubble == null) bubble = view;
-                Log.i(TAG, "extractWeChatFile: bubble view=" + bubble.getClass().getName()
+                PortalLog.i(TAG, "extractWeChatFile: bubble view=" + bubble.getClass().getName()
                         + " (" + bubble.getWidth() + "x" + bubble.getHeight() + ")");
                 Bitmap preview = viewToBitmap(bubble);
                 if (preview == null) {
                     preview = extractImageBitmap(bubble);
                 }
                 if (preview != null) {
-                    Log.i(TAG, "extractWeChatFile: bubble bitmap=" + preview.getWidth() + "x" + preview.getHeight());
+                    PortalLog.i(TAG, "extractWeChatFile: bubble bitmap=" + preview.getWidth() + "x" + preview.getHeight());
                     bundle.putParcelable("viewBitmap", scaleDown(toSoftwareBitmap(preview), 720));
                 }
             } catch (Throwable t) {
-                Log.w(TAG, "extractWeChatFile: snapshot bubble failed", t);
+                PortalLog.w(TAG, "extractWeChatFile: snapshot bubble failed", t);
             }
 
             return bundle;
         } catch (Throwable t) {
-            Log.w(TAG, "extractWeChatFile failed", t);
+            PortalLog.w(TAG, "extractWeChatFile failed", t);
             return null;
         }
     }
@@ -3804,7 +3812,7 @@ public final class Bridge {
                                 // 1. Same dir .ref/d/<uuid> (e.g. attachment/.ref/d/<uuid>)
                                 File refD = new File(new File(parent, ".ref"), "d/" + uuid);
                                 if (refD.isFile() && refD.length() > 0) {
-                                    Log.i(TAG, "resolveWeChatRefFile: resolved " + f.getName()
+                                    PortalLog.i(TAG, "resolveWeChatRefFile: resolved " + f.getName()
                                             + " -> " + refD.getAbsolutePath() + " (" + refD.length() + " bytes)");
                                     return refD;
                                 }
@@ -3813,13 +3821,13 @@ public final class Bridge {
                                 if (accountDir != null) {
                                     File attachRef = new File(accountDir, "attachment/.ref/d/" + uuid);
                                     if (attachRef.isFile() && attachRef.length() > 0) {
-                                        Log.i(TAG, "resolveWeChatRefFile: resolved " + f.getName()
+                                        PortalLog.i(TAG, "resolveWeChatRefFile: resolved " + f.getName()
                                                 + " -> " + attachRef.getAbsolutePath() + " (" + attachRef.length() + " bytes)");
                                         return attachRef;
                                     }
                                     File mediaRef = new File(accountDir, "message/media/.ref/d/" + uuid);
                                     if (mediaRef.isFile() && mediaRef.length() > 0) {
-                                        Log.i(TAG, "resolveWeChatRefFile: resolved " + f.getName()
+                                        PortalLog.i(TAG, "resolveWeChatRefFile: resolved " + f.getName()
                                                 + " -> " + mediaRef.getAbsolutePath() + " (" + mediaRef.length() + " bytes)");
                                         return mediaRef;
                                     }
@@ -4108,7 +4116,7 @@ public final class Bridge {
         View cur = view;
         for (int d = 0; cur != null && d < 8; d++) {
             Drawable bg = cur.getBackground();
-            Log.i(TAG, "wechat hierarchy [" + d + "] " + cur.getClass().getName()
+            PortalLog.i(TAG, "wechat hierarchy [" + d + "] " + cur.getClass().getName()
                     + " " + cur.getWidth() + "x" + cur.getHeight()
                     + " bg=" + (bg != null ? bg.getClass().getSimpleName() : "null")
                     + " pad=" + cur.getPaddingLeft() + "," + cur.getPaddingTop()
@@ -4270,7 +4278,7 @@ public final class Bridge {
             }
             sRuleTableByActivity = byActivity;
             sRuleTablePkg = pkg;
-            Log.i(TAG, "drag rules ready for " + pkg + ": " + rows + " rules / " + byActivity.size() + " activities");
+            PortalLog.i(TAG, "drag rules ready for " + pkg + ": " + rows + " rules / " + byActivity.size() + " activities");
         }
     }
 
@@ -4300,7 +4308,7 @@ public final class Bridge {
         try {
             hits = computeRuleHits(root);
         } catch (Throwable throwable) {
-            Log.w(TAG, "rule resolve failed", throwable);
+            PortalLog.w(TAG, "rule resolve failed", throwable);
         }
         sRuleHitCache = hits;
         sRuleHitGestureAt = sDownAt;
@@ -4337,7 +4345,7 @@ public final class Bridge {
             rules = byActivity.get("*");
         }
         if (rules == null || rules.isEmpty()) {
-            Log.d(TAG, "rule miss (activity) pkg=" + pkg + " act=" + activity);
+            PortalLog.d(TAG, "rule miss (activity) pkg=" + pkg + " act=" + activity);
             return null;
         }
         float rawX = getTouchRawX();
@@ -4372,17 +4380,17 @@ public final class Bridge {
                 }
                 if (!innermost && view != innermostView) {
                     if (fingerOnWeb && !"web".equals(rule.type)) {
-                        Log.d(TAG, "rule skip " + rule.type + "@" + view.getClass().getSimpleName()
+                        PortalLog.d(TAG, "rule skip " + rule.type + "@" + view.getClass().getSimpleName()
                                 + " (finger is on webview)");
                         continue;
                     }
                     if (fingerOnText && "image".equals(rule.type)) {
-                        Log.d(TAG, "rule skip image@" + view.getClass().getSimpleName()
+                        PortalLog.d(TAG, "rule skip image@" + view.getClass().getSimpleName()
                                 + " (finger is on text)");
                         continue;
                     }
                     if (fingerOnImage && "text".equals(rule.type)) {
-                        Log.d(TAG, "rule skip text@" + view.getClass().getSimpleName()
+                        PortalLog.d(TAG, "rule skip text@" + view.getClass().getSimpleName()
                                 + " (finger is on image)");
                         continue;
                     }
@@ -4395,7 +4403,7 @@ public final class Bridge {
             }
         }
         if (hits.isEmpty()) {
-            Log.i(TAG, "rule miss (view) pkg=" + pkg + " act=" + activity
+            PortalLog.i(TAG, "rule miss (view) pkg=" + pkg + " act=" + activity
                     + " rules=" + rules.size() + " chain=" + chain.size());
             return null;
         }
@@ -4664,7 +4672,7 @@ public final class Bridge {
                 continue;
             }
             extracted.putString("ruleHit", hit.rule.describe());
-            Log.i(TAG, "preExtract rule=" + hit.rule.describe()
+            PortalLog.i(TAG, "preExtract rule=" + hit.rule.describe()
                     + " view=" + hit.view.getClass().getName()
                     + " asked=" + view.getClass().getName()
                     + (requireAncestor ? "" : " (fallback)"));
@@ -4706,7 +4714,7 @@ public final class Bridge {
                 }
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "extractRuleContent failed", throwable);
+            PortalLog.w(TAG, "extractRuleContent failed", throwable);
         }
         return result;
     }
@@ -4786,7 +4794,7 @@ public final class Bridge {
         if (isWeChat(view)) {
             Bundle wechatFile = extractWeChatFile(view);
             if (wechatFile != null && isBundleMeaningful(wechatFile)) {
-                Log.i(TAG, "extractContentColorOS: WeChat file hit: " + wechatFile.getString("fileName"));
+                PortalLog.i(TAG, "extractContentColorOS: WeChat file hit: " + wechatFile.getString("fileName"));
                 return wechatFile;
             }
         }
@@ -4850,7 +4858,7 @@ public final class Bridge {
             View rootView = target.getRootView();
             if (rootView != null) {
                 View nonComposeLeaf = findDeepTouchView(rootView, rawX, rawY, true /* skipCompose */);
-                Log.i(TAG, "hybrid pass-through: " + (nonComposeLeaf == null ? "null" : nonComposeLeaf.getClass().getName()));
+                PortalLog.i(TAG, "hybrid pass-through: " + (nonComposeLeaf == null ? "null" : nonComposeLeaf.getClass().getName()));
                 if (nonComposeLeaf != null && nonComposeLeaf != target) {
                     target = nonComposeLeaf;
                 }
@@ -4877,7 +4885,7 @@ public final class Bridge {
             if (anchored != null) {
                 Bundle deep = extractContentColorOS(anchored, flags);
                 if (deep != null && isBundleMeaningful(deep)) {
-                    Log.d(TAG, "point-anchored hit " + anchored.getClass().getName());
+                    PortalLog.d(TAG, "point-anchored hit " + anchored.getClass().getName());
                     return deep;
                 }
             }
@@ -5597,7 +5605,7 @@ public final class Bridge {
         try {
             Bitmap tg = extractTelegramBitmap(view);
             if (tg != null && !tg.isRecycled() && tg.getWidth() >= 60 && tg.getHeight() >= 60) {
-                Log.i(TAG, "extractImageBitmap: extracted Telegram bitmap " + tg.getWidth() + "x" + tg.getHeight());
+                PortalLog.i(TAG, "extractImageBitmap: extracted Telegram bitmap " + tg.getWidth() + "x" + tg.getHeight());
                 return toSoftwareBitmap(tg);
             }
             Bitmap source = null;
@@ -5648,7 +5656,7 @@ public final class Bridge {
                 }
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "extractImageBitmap failed", throwable);
+            PortalLog.w(TAG, "extractImageBitmap failed", throwable);
         }
         return null;
     }
@@ -5936,7 +5944,7 @@ public final class Bridge {
                 return software;
             }
         } catch (Throwable t) {
-            Log.w(TAG, "toSoftwareBitmap failed", t);
+            PortalLog.w(TAG, "toSoftwareBitmap failed", t);
             try {
                 Bitmap software = Bitmap.createBitmap(bitmap.getWidth(), bitmap.getHeight(), Bitmap.Config.ARGB_8888);
                 Canvas canvas = new Canvas(software);
@@ -6108,13 +6116,13 @@ public final class Bridge {
             if (bestX1 > 0 || bestX2 < w - 1 || bestY1 > 0 || bestY2 < h - 1) {
                 int newW = bestX2 - bestX1 + 1;
                 int newH = bestY2 - bestY1 + 1;
-                Log.i(TAG, "trimLetterbox: (" + w + "x" + h + ") -> (" + newW + "x" + newH + ") at " + bestX1 + "," + bestY1);
+                PortalLog.i(TAG, "trimLetterbox: (" + w + "x" + h + ") -> (" + newW + "x" + newH + ") at " + bestX1 + "," + bestY1);
                 Bitmap trimmed = Bitmap.createBitmap(src, bestX1, bestY1, newW, newH);
                 src.recycle();
                 return trimmed;
             }
         } catch (Throwable e) {
-            Log.w(TAG, "trimLetterbox error", e);
+            PortalLog.w(TAG, "trimLetterbox error", e);
         }
         return src;
     }
@@ -6170,7 +6178,7 @@ public final class Bridge {
                 Bitmap bmp = extractImageBitmap(v);
                 if (bmp != null && !bmp.isRecycled() && bmp.getWidth() > 100 && bmp.getHeight() > 100) {
                     if (r.contains((int) rawX, (int) rawY)) {
-                        Log.i(TAG, "findNativeImageViewBitmap: hit under touch (" + bmp.getWidth() + "x" + bmp.getHeight() + ") " + v.getClass().getName()
+                        PortalLog.i(TAG, "findNativeImageViewBitmap: hit under touch (" + bmp.getWidth() + "x" + bmp.getHeight() + ") " + v.getClass().getName()
                                 + (nodeBounds == null ? "" : " node=" + nodeBounds.toShortString()));
                         return bmp;
                     }
@@ -6183,7 +6191,7 @@ public final class Bridge {
             }
         }
         if (bestBmp != null) {
-            Log.i(TAG, "findNativeImageViewBitmap: picked largest candidate (" + bestBmp.getWidth() + "x" + bestBmp.getHeight() + ")");
+            PortalLog.i(TAG, "findNativeImageViewBitmap: picked largest candidate (" + bestBmp.getWidth() + "x" + bestBmp.getHeight() + ")");
         }
         return bestBmp;
     }
@@ -6217,7 +6225,7 @@ public final class Bridge {
             double mean = sum / (double) n;
             double var = sumSq / (double) n - mean * mean;
             double std = var <= 0 ? 0 : Math.sqrt(var);
-            Log.d(TAG, "bitmapHasContent std=" + (int) std + " colors=" + colors.size());
+            PortalLog.d(TAG, "bitmapHasContent std=" + (int) std + " colors=" + colors.size());
             return std >= 6.0 || colors.size() >= 6;
         } catch (Throwable ignored) {
             return true;
@@ -6259,7 +6267,7 @@ public final class Bridge {
                 if (fromLayout != null) return fromLayout;
             }
         } catch (Throwable e) {
-            Log.w(TAG, "extractBitmapFromComposeSemantics err: " + e);
+            PortalLog.w(TAG, "extractBitmapFromComposeSemantics err: " + e);
         }
         return null;
     }
@@ -6400,14 +6408,14 @@ public final class Bridge {
             if (isWebViewLike(v)) {
                 Bundle web = webViewBundle(v);
                 if (web != null && isBundleMeaningful(web)) {
-                    Log.i(TAG, "hybrid compose hit WebView " + v.getClass().getName());
+                    PortalLog.i(TAG, "hybrid compose hit WebView " + v.getClass().getName());
                     return web;
                 }
             }
             if (wantBitmap) {
                 Bundle file = extractFile(v);
                 if (file != null && isBundleMeaningful(file)) {
-                    Log.i(TAG, "hybrid compose hit file " + v.getClass().getName());
+                    PortalLog.i(TAG, "hybrid compose hit file " + v.getClass().getName());
                     return file;
                 }
                 if (isAcceptableImageView(v) || v instanceof ImageView) {
@@ -6416,7 +6424,7 @@ public final class Bridge {
                         Bundle b = new Bundle();
                         b.putParcelable("viewBitmap", toSoftwareBitmap(bmp));
                         b.putInt("catchType", 2);
-                        Log.i(TAG, "hybrid compose hit native ImageView " + bmp.getWidth() + "x" + bmp.getHeight());
+                        PortalLog.i(TAG, "hybrid compose hit native ImageView " + bmp.getWidth() + "x" + bmp.getHeight());
                         return b;
                     }
                 }
@@ -6476,7 +6484,7 @@ public final class Bridge {
                         touchY = rawY;
                         space = "raw";
                     }
-                    Log.i(TAG, "compose xy raw=(" + (int) rawX + "," + (int) rawY + ")"
+                    PortalLog.i(TAG, "compose xy raw=(" + (int) rawX + "," + (int) rawY + ")"
                             + " loc=(" + loc[0] + "," + loc[1] + ")"
                             + " local=(" + (int) localX + "," + (int) localY + ")"
                             + " touch=(" + (int) touchX + "," + (int) touchY + ") space=" + space
@@ -6484,24 +6492,24 @@ public final class Bridge {
 
                     List<ComposeSemanticsMatch> candidates = new ArrayList<>();
                     collectComposeCandidates(rootNode, 0, touchX, touchY, touchX, touchY, viewWidth, viewHeight, candidates);
-                    Log.i(TAG, "compose owner=" + owner.getClass().getName()
+                    PortalLog.i(TAG, "compose owner=" + owner.getClass().getName()
                             + " root=" + rootNode.getClass().getName()
                             + " candidates=" + candidates.size());
 
                     ComposeSemanticsMatch best = pickBestComposeMatch(candidates, viewWidth, viewHeight);
                     if (best != null) {
-                        Log.i(TAG, "compose pick " + best.describe()
+                        PortalLog.i(TAG, "compose pick " + best.describe()
                                 + (best.hasText ? " text=«" + previewText(best.text) + "»" : ""));
                     }
                     for (int ci = 0; ci < candidates.size() && ci < 12; ci++) {
                         ComposeSemanticsMatch cm = candidates.get(ci);
-                        Log.d(TAG, "  cand[" + ci + "] " + cm.describe()
+                        PortalLog.d(TAG, "  cand[" + ci + "] " + cm.describe()
                                 + (cm.hasText ? " «" + previewText(cm.text) + "»" : ""));
                     }
                     if (best == null && wantBitmap) {
                         ComposeSemanticsMatch geom = pickBestEmptyImageCandidate(candidates, viewWidth, viewHeight);
                         if (geom != null && geom.bounds != null) {
-                            Log.i(TAG, "compose empty image candidate bounds=" + geom.bounds
+                            PortalLog.i(TAG, "compose empty image candidate bounds=" + geom.bounds
                                     + " depth=" + geom.depth + " area=" + geom.area);
                             Bundle geomResult = cropComposeImage(actualComposeView, geom.bounds, "semantics-empty");
                             if (geomResult != null && isBundleMeaningful(geomResult)) {
@@ -6514,7 +6522,7 @@ public final class Bridge {
                             Bundle b = new Bundle();
                             b.putString("viewContent", best.text);
                             b.putInt("catchType", 1);
-                            Log.i(TAG, "compose hit text=" + best.text.length() + " depth=" + best.depth);
+                            PortalLog.i(TAG, "compose hit text=" + best.text.length() + " depth=" + best.depth);
                             return b;
                         }
                         if (wantBitmap && (best.isImageLike || best.geometryImage) && best.bounds != null) {
@@ -6535,7 +6543,7 @@ public final class Bridge {
                                     // 2. Try to extract original lossless Bitmap directly from Compose Semantics / Painter / Coil!
                                     Bitmap directBmp = extractBitmapFromComposeSemantics(best.node);
                                     if (directBmp != null && !directBmp.isRecycled()) {
-                                        Log.i(TAG, "compose hit direct lossless Bitmap " + directBmp.getWidth() + "x" + directBmp.getHeight());
+                                        PortalLog.i(TAG, "compose hit direct lossless Bitmap " + directBmp.getWidth() + "x" + directBmp.getHeight());
                                         Bundle res = new Bundle();
                                         res.putParcelable("viewBitmap", toSoftwareBitmap(directBmp));
                                         res.putInt("catchType", 2);
@@ -6547,14 +6555,14 @@ public final class Bridge {
                                             loc[0] + x + w, loc[1] + y + h);
                                     Bitmap winBmp = findNativeImageViewBitmap(actualComposeView, rawX, rawY, nodeScreen);
                                     if (winBmp != null && !winBmp.isRecycled() && bitmapHasContent(winBmp)) {
-                                        Log.i(TAG, "compose hit window ImageView Bitmap " + winBmp.getWidth() + "x" + winBmp.getHeight());
+                                        PortalLog.i(TAG, "compose hit window ImageView Bitmap " + winBmp.getWidth() + "x" + winBmp.getHeight());
                                         Bundle res = new Bundle();
                                         res.putParcelable("viewBitmap", toSoftwareBitmap(winBmp));
                                         res.putInt("catchType", 2);
                                         return res;
                                     }
                                     if (winBmp != null) {
-                                        Log.i(TAG, "compose window ImageView rejected (no content / outside node " + nodeScreen.toShortString() + ")");
+                                        PortalLog.i(TAG, "compose window ImageView rejected (no content / outside node " + nodeScreen.toShortString() + ")");
                                     }
 
                                     // 4. Compose screenshot fallback with smart segmented trimming
@@ -6573,18 +6581,18 @@ public final class Bridge {
                                                 Bundle res = new Bundle();
                                                 res.putParcelable("viewBitmap", toSoftwareBitmap(clean));
                                                 res.putInt("catchType", 2);
-                                                Log.i(TAG, "compose hit image (screenshot fallback cropped) " + clean.getWidth() + "x" + clean.getHeight() + " depth=" + best.depth);
+                                                PortalLog.i(TAG, "compose hit image (screenshot fallback cropped) " + clean.getWidth() + "x" + clean.getHeight() + " depth=" + best.depth);
                                                 return res;
                                             } else {
-                                                Log.i(TAG, "compose cropped bitmap rejected (aspect=" + cleanAspect
+                                                PortalLog.i(TAG, "compose cropped bitmap rejected (aspect=" + cleanAspect
                                                         + " empty=" + !bitmapHasContent(clean) + ")");
                                             }
                                         }
                                     } else {
-                                        Log.i(TAG, "compose screenshot candidate rejected by aspect ratio: " + aspect + " (" + w + "x" + h + ")");
+                                        PortalLog.i(TAG, "compose screenshot candidate rejected by aspect ratio: " + aspect + " (" + w + "x" + h + ")");
                                     }
                                 } catch (Throwable drawErr) {
-                                    Log.w(TAG, "compose draw bitmap failed: " + drawErr);
+                                    PortalLog.w(TAG, "compose draw bitmap failed: " + drawErr);
                                 }
                             }
                         }
@@ -6599,7 +6607,7 @@ public final class Bridge {
                             Bundle b = new Bundle();
                             b.putString("viewContent", rowText);
                             b.putInt("catchType", 1);
-                            Log.i(TAG, "compose hit row subtree text=" + rowText.length());
+                            PortalLog.i(TAG, "compose hit row subtree text=" + rowText.length());
                             return b;
                         }
                     }
@@ -6611,17 +6619,17 @@ public final class Bridge {
                             Bundle b = new Bundle();
                             b.putString("viewContent", nearest);
                             b.putInt("catchType", 1);
-                            Log.i(TAG, "compose hit nearest text=" + nearest.length()
+                            PortalLog.i(TAG, "compose hit nearest text=" + nearest.length()
                                     + " «" + previewText(nearest) + "»");
                             return b;
                         }
                     }
                 }
             } else {
-                Log.i(TAG, "compose semanticsOwner miss on " + actualComposeView.getClass().getName());
+                PortalLog.i(TAG, "compose semanticsOwner miss on " + actualComposeView.getClass().getName());
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "extractCompose failed: " + throwable);
+            PortalLog.w(TAG, "extractCompose failed: " + throwable);
         }
         if (wantBitmap) {
             Bundle geom = extractComposeImageFallback(actualComposeView, rawX, rawY);
@@ -6635,7 +6643,7 @@ public final class Bridge {
                 Bundle b = new Bundle();
                 b.putString("viewContent", a11y);
                 b.putInt("catchType", 1);
-                Log.i(TAG, "compose hit via accessibility: " + a11y.length() + " chars");
+                PortalLog.i(TAG, "compose hit via accessibility: " + a11y.length() + " chars");
                 return b;
             }
         }
@@ -6661,7 +6669,7 @@ public final class Bridge {
             }
             Rect screen = findAccessibilityImageBounds(composeView, rawX, rawY);
             if (screen == null) {
-                Log.i(TAG, "compose image fallback: no accessibility bounds under touch");
+                PortalLog.i(TAG, "compose image fallback: no accessibility bounds under touch");
                 return null;
             }
             int[] loc = new int[2];
@@ -6670,7 +6678,7 @@ public final class Bridge {
                     screen.right - loc[0], screen.bottom - loc[1]);
             return cropComposeImage(composeView, local, "accessibility");
         } catch (Throwable throwable) {
-            Log.w(TAG, "compose image fallback failed", throwable);
+            PortalLog.w(TAG, "compose image fallback failed", throwable);
             return null;
         }
     }
@@ -6699,14 +6707,14 @@ public final class Bridge {
             }
             float aspect = clean.getWidth() / (float) Math.max(1, clean.getHeight());
             if (aspect < 0.5f || aspect > 2.0f) {
-                Log.i(TAG, "compose image crop rejected by aspect: " + aspect);
+                PortalLog.i(TAG, "compose image crop rejected by aspect: " + aspect);
                 clean.recycle();
                 return null;
             }
             if (!bitmapHasContent(clean)) {
                 // Cropping a flat region means we picked a background / empty
                 // state panel, not a picture. Refuse instead of dragging it.
-                Log.i(TAG, "compose image crop rejected: flat region source=" + source
+                PortalLog.i(TAG, "compose image crop rejected: flat region source=" + source
                         + " bounds=" + bounds.toShortString());
                 clean.recycle();
                 return null;
@@ -6714,11 +6722,11 @@ public final class Bridge {
             Bundle result = new Bundle();
             result.putParcelable("viewBitmap", toSoftwareBitmap(clean));
             result.putInt("catchType", 2);
-            Log.i(TAG, "compose image crop source=" + source + " bounds=" + bounds
+            PortalLog.i(TAG, "compose image crop source=" + source + " bounds=" + bounds
                     + " crop=" + clean.getWidth() + "x" + clean.getHeight());
             return result;
         } catch (Throwable throwable) {
-            Log.w(TAG, "cropComposeImage failed", throwable);
+            PortalLog.w(TAG, "cropComposeImage failed", throwable);
             return null;
         }
     }
@@ -6776,7 +6784,7 @@ public final class Bridge {
             collectAccessibilityImageBounds(root, 0, rawX, rawY, viewArea, best, bestArea);
             return best[0];
         } catch (Throwable throwable) {
-            Log.w(TAG, "findAccessibilityImageBounds failed", throwable);
+            PortalLog.w(TAG, "findAccessibilityImageBounds failed", throwable);
             return null;
         }
     }
@@ -7808,7 +7816,7 @@ public final class Bridge {
             // to drag "every comment on screen" — refuse that and let the nearest
             // single text line be picked instead.
             if (segments.size() > 6) {
-                Log.d(TAG, "compose row text refused: " + segments.size()
+                PortalLog.d(TAG, "compose row text refused: " + segments.size()
                         + " segments under " + cand.bounds.toShortString() + " depth=" + cand.depth);
                 continue;
             }
@@ -8158,7 +8166,7 @@ public final class Bridge {
             collectAccessibility(root, 0, point, best);
             return best.text;
         } catch (Throwable throwable) {
-            Log.w(TAG, "accessibilityText failed", throwable);
+            PortalLog.w(TAG, "accessibilityText failed", throwable);
             return null;
         }
     }
@@ -8249,13 +8257,13 @@ public final class Bridge {
     public static void deliverContent(Object content) {
         try {
             if (Looper.myLooper() != Looper.getMainLooper()) {
-                Log.d(TAG, "deliverContent ignored (background thread)");
+                PortalLog.d(TAG, "deliverContent ignored (background thread)");
                 return;
             }
             Context ctx = currentContext();
             ensureConfig(ctx);
             if (!sMasterSwitch || isBlacklisted(ctx) || (!sLandscapeTrigger && isLandscape(ctx))) {
-                Log.d(TAG, "deliverContent ignored (disabled, blacklisted, or landscape)");
+                PortalLog.d(TAG, "deliverContent ignored (disabled, blacklisted, or landscape)");
                 return;
             }
             if (!sGestureActive || sLongPressGate.isCancelled() || content == null
@@ -8264,12 +8272,12 @@ public final class Bridge {
                     || sPendingPayload != null
                     || sGestureState.get() != STATE_IDLE
                     || sActiveDragView != null) {
-                Log.d(TAG, "deliverContent ignored (gesture inactive or already triggered)");
+                PortalLog.d(TAG, "deliverContent ignored (gesture inactive or already triggered)");
                 return;
             }
             long elapsed = SystemClock.uptimeMillis() - sDownAt;
             if (sDownAt > 0 && elapsed < (sLongPressDurationMs - 100)) {
-                Log.w(TAG, "deliverContent arrived too early (" + elapsed + "ms < " + sLongPressDurationMs
+                PortalLog.w(TAG, "deliverContent arrived too early (" + elapsed + "ms < " + sLongPressDurationMs
                         + "ms), ignoring premature AES delivery");
                 return;
             }
@@ -8281,11 +8289,11 @@ public final class Bridge {
             // rejected every normal long press, so Bridge.deliverContent never
             // ran and no drag shadow was started.
             if (!Integer.valueOf(4).equals(catchType) && !Integer.valueOf(2).equals(catchType)) {
-                Log.d(TAG, "deliverContent ignored (non-long-press catchType=" + catchType + ")");
+                PortalLog.d(TAG, "deliverContent ignored (non-long-press catchType=" + catchType + ")");
                 return;
             }
             int size = resultMap instanceof Map ? ((Map<?, ?>) resultMap).size() : -1;
-            Log.i(TAG, "deliver content catchType=" + catchType + " mapSize=" + size);
+            PortalLog.i(TAG, "deliver content catchType=" + catchType + " mapSize=" + size);
             if (!(resultMap instanceof Map)) {
                 return;
             }
@@ -8301,7 +8309,7 @@ public final class Bridge {
                 } else {
                     summary = String.valueOf(value);
                 }
-                Log.i(TAG, "deliver item key=" + entry.getKey() + " value=" + summary);
+                PortalLog.i(TAG, "deliver item key=" + entry.getKey() + " value=" + summary);
             }
             // AES already fetched from the node under the finger after the long
             // press completed: use exactly that. Only when it produced nothing do
@@ -8322,11 +8330,11 @@ public final class Bridge {
                 // pipeline. By default keep preview only until leaving the drag circle,
                 // unless "immediate drag shadow" is enabled.
                 dismissTextSelectionUi(sLastTouchView);
-                Log.i(TAG, "deliverContent ready immediate=" + sImmediateDragShadow);
+                PortalLog.i(TAG, "deliverContent ready immediate=" + sImmediateDragShadow);
                 onRecognitionSucceeded(sLastTouchView, payload, content);
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "deliverContent failed", throwable);
+            PortalLog.w(TAG, "deliverContent failed", throwable);
         }
     }
 
@@ -8906,7 +8914,7 @@ public final class Bridge {
                 }
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "resolveAnimatedHintOnBg failed", throwable);
+            PortalLog.w(TAG, "resolveAnimatedHintOnBg failed", throwable);
         }
         return null;
     }
@@ -8951,10 +8959,10 @@ public final class Bridge {
                 } catch (Throwable ignored) {
                 }
             }
-            Log.i(TAG, "bytesToTempFile " + out + " " + data.length + " bytes");
+            PortalLog.i(TAG, "bytesToTempFile " + out + " " + data.length + " bytes");
             return out;
         } catch (Throwable throwable) {
-            Log.w(TAG, "bytesToTempFile failed", throwable);
+            PortalLog.w(TAG, "bytesToTempFile failed", throwable);
             return null;
         }
     }
@@ -8987,7 +8995,7 @@ public final class Bridge {
                     break;
                 }
             }
-            Log.i(TAG, "drawable api: " + drawable.getClass().getName() + " :: " + builder);
+            PortalLog.i(TAG, "drawable api: " + drawable.getClass().getName() + " :: " + builder);
         } catch (Throwable ignored) {
         }
     }
@@ -9198,9 +9206,9 @@ public final class Bridge {
                 }
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "resolveEmojiByHash failed", throwable);
+            PortalLog.w(TAG, "resolveEmojiByHash failed", throwable);
         }
-        Log.i(TAG, "resolveEmojiByHash miss " + hash
+        PortalLog.i(TAG, "resolveEmojiByHash miss " + hash
                 + " in " + (SystemClock.uptimeMillis() - start) + "ms");
         return null;
     }
@@ -9225,12 +9233,12 @@ public final class Bridge {
                 sPendingAnimatedHints.put(hintId, hint);
             }
             result.putInt("animatedHintId", hintId);
-            Log.d(TAG, "attachAnimatedSource queued hintId=" + hintId
+            PortalLog.d(TAG, "attachAnimatedSource queued hintId=" + hintId
                     + " paths=" + hint.candidatePaths.size()
                     + " bytes=" + hint.candidateBytes.size()
                     + " hashes=" + hint.hashes.size());
         } catch (Throwable throwable) {
-            Log.w(TAG, "attachAnimatedSource failed", throwable);
+            PortalLog.w(TAG, "attachAnimatedSource failed", throwable);
         }
     }
 
@@ -9255,7 +9263,7 @@ public final class Bridge {
                     firstChunk = false;
                     if (isMangledGif(buffer, count)) {
                         repairMangledGif(buffer, count);
-                        Log.i(TAG, "repaired mangled GIF header for " + name);
+                        PortalLog.i(TAG, "repaired mangled GIF header for " + name);
                         if (outSniffedMime != null) {
                             outSniffedMime[0] = "image/gif";
                         }
@@ -9266,14 +9274,14 @@ public final class Bridge {
                 out.write(buffer, 0, count);
                 total += count;
                 if (total > 128L * 1024 * 1024) {
-                    Log.w(TAG, "staged stream too large, aborting: " + name);
+                    PortalLog.w(TAG, "staged stream too large, aborting: " + name);
                     return false;
                 }
             }
             out.flush();
             return total > 0;
         } catch (Throwable throwable) {
-            Log.w(TAG, "copyStreamWithGifRepair failed for " + name, throwable);
+            PortalLog.w(TAG, "copyStreamWithGifRepair failed for " + name, throwable);
             return false;
         }
     }
@@ -9310,7 +9318,7 @@ public final class Bridge {
                 // Triggers atomic .hp_part rename or failure wakeup in SystemUI.
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "commitStaging failed for " + cacheName, throwable);
+            PortalLog.w(TAG, "commitStaging failed for " + cacheName, throwable);
         }
     }
 
@@ -9396,7 +9404,7 @@ public final class Bridge {
             try {
                 dup = filePfd.dup();
             } catch (Throwable throwable) {
-                Log.w(TAG, "scheduleAsyncStaging dup failed", throwable);
+                PortalLog.w(TAG, "scheduleAsyncStaging dup failed", throwable);
             }
         }
         final ParcelFileDescriptor workerPfd = dup;
@@ -9508,7 +9516,7 @@ public final class Bridge {
                     }
                 }
             } catch (Throwable throwable) {
-                Log.w(TAG, "async staging failed for " + workerName, throwable);
+                PortalLog.w(TAG, "async staging failed for " + workerName, throwable);
                 ok = false;
             } finally {
                 if (output != null) {
@@ -9525,7 +9533,7 @@ public final class Bridge {
                 }
             }
             commitStaging(workerCtx, workerName, ok, finalMime);
-            Log.i(TAG, "async stage finished name=" + workerName + " ok=" + ok + " mime=" + finalMime);
+            PortalLog.i(TAG, "async stage finished name=" + workerName + " ok=" + ok + " mime=" + finalMime);
         });
         return new StagedRef(name, cleanUri, tentativeMime);
     }
@@ -9539,7 +9547,7 @@ public final class Bridge {
             } catch (SecurityException sec) {
                 requestSystemUiGrant(context);
             } catch (Throwable t) {
-                Log.w(TAG, "openSystemUiOutput failed attempt " + (attempt + 1), t);
+                PortalLog.w(TAG, "openSystemUiOutput failed attempt " + (attempt + 1), t);
             }
             try {
                 Thread.sleep(40);
@@ -9608,7 +9616,7 @@ public final class Bridge {
         }
         OutputStream output = openSystemUiOutput(context, target);
         if (output == null) {
-            Log.w(TAG, "copyPfdToPortal: SystemUI provider unavailable for " + name);
+            PortalLog.w(TAG, "copyPfdToPortal: SystemUI provider unavailable for " + name);
             return null;
         }
         try (OutputStream out = output;
@@ -9624,30 +9632,30 @@ public final class Bridge {
                     // them until the six header bytes are restored.
                     if (isMangledGif(buffer, count)) {
                         repairMangledGif(buffer, count);
-                        Log.i(TAG, "copyPfdToPortal repaired mangled GIF header for " + name);
+                        PortalLog.i(TAG, "copyPfdToPortal repaired mangled GIF header for " + name);
                     }
                 }
                 out.write(buffer, 0, count);
                 total += count;
                 if (total > 128L * 1024 * 1024) {
-                    Log.w(TAG, "copyPfdToPortal too large, aborting");
+                    PortalLog.w(TAG, "copyPfdToPortal too large, aborting");
                     context.getContentResolver().delete(target, null, null);
                     return null;
                 }
             }
             out.flush();
             if (total <= 0) {
-                Log.w(TAG, "copyPfdToPortal read 0 bytes, deleting empty target and falling back");
+                PortalLog.w(TAG, "copyPfdToPortal read 0 bytes, deleting empty target and falling back");
                 context.getContentResolver().delete(target, null, null);
                 return null;
             }
             if (payload != null) {
                 payload.putString("stagedImageUri", target.toString());
             }
-            Log.i(TAG, "copyPfdToPortal " + name + " " + total + " bytes -> " + target);
+            PortalLog.i(TAG, "copyPfdToPortal " + name + " " + total + " bytes -> " + target);
             return name;
         } catch (Throwable throwable) {
-            Log.w(TAG, "copyPfdToPortal failed", throwable);
+            PortalLog.w(TAG, "copyPfdToPortal failed", throwable);
             try {
                 context.getContentResolver().delete(target, null, null);
             } catch (Throwable ignored) {
@@ -9694,7 +9702,7 @@ public final class Bridge {
         }
         try (ParcelFileDescriptor pfd = context.getContentResolver().openFileDescriptor(uri, "r")) {
             if (pfd == null) {
-                Log.w(TAG, "copyUriToPortal no fd for " + uri);
+                PortalLog.w(TAG, "copyUriToPortal no fd for " + uri);
                 return null;
             }
             Bundle meta = new Bundle(payload == null ? Bundle.EMPTY : payload);
@@ -9715,10 +9723,10 @@ public final class Bridge {
                 }
             }
             String staged = copyPfdToPortal(context, pfd, meta);
-            Log.i(TAG, "copyUriToPortal " + uri + " -> " + staged + " mime=" + mime);
+            PortalLog.i(TAG, "copyUriToPortal " + uri + " -> " + staged + " mime=" + mime);
             return staged;
         } catch (Throwable throwable) {
-            Log.w(TAG, "copyUriToPortal failed for " + uri, throwable);
+            PortalLog.w(TAG, "copyUriToPortal failed for " + uri, throwable);
             return null;
         }
     }
@@ -9738,10 +9746,10 @@ public final class Bridge {
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 95, os);
             }
             os.flush();
-            Log.i(TAG, "copyBitmapToPortal " + name + " " + bitmap.getWidth() + "x" + bitmap.getHeight() + " -> " + target);
+            PortalLog.i(TAG, "copyBitmapToPortal " + name + " " + bitmap.getWidth() + "x" + bitmap.getHeight() + " -> " + target);
             return name;
         } catch (Throwable t) {
-            Log.w(TAG, "copyBitmapToPortal failed", t);
+            PortalLog.w(TAG, "copyBitmapToPortal failed", t);
             return null;
         }
     }
@@ -9848,7 +9856,7 @@ public final class Bridge {
             result.name = name;
             return result;
         } catch (Throwable throwable) {
-            Log.w(TAG, "encodePfd failed", throwable);
+            PortalLog.w(TAG, "encodePfd failed", throwable);
             return null;
         }
     }
@@ -9893,7 +9901,7 @@ public final class Bridge {
         if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
             end--;
         }
-        Log.w(TAG, "truncated oversized text from " + text.length() + " to " + end + " chars");
+        PortalLog.w(TAG, "truncated oversized text from " + text.length() + " to " + end + " chars");
         return text.substring(0, end);
     }
 
@@ -9966,7 +9974,7 @@ public final class Bridge {
         if (size >= 0 && size <= maxBytes) {
             return size;
         }
-        Log.w(TAG, "ACTION_SHOW parcel over budget (" + size + "B > " + maxBytes + "B), stripping preview");
+        PortalLog.w(TAG, "ACTION_SHOW parcel over budget (" + size + "B > " + maxBytes + "B), stripping preview");
         broadcast.removeExtra("viewBitmapBytes");
         broadcast.removeExtra("viewBitmap");
         size = measureIntentParcelSize(broadcast);
@@ -9995,7 +10003,7 @@ public final class Bridge {
                 return size;
             }
         }
-        Log.e(TAG, "ACTION_SHOW parcel still exceeds budget (" + size + "B), dropping broadcast");
+        PortalLog.e(TAG, "ACTION_SHOW parcel still exceeds budget (" + size + "B), dropping broadcast");
         return -1;
     }
 
@@ -10035,7 +10043,7 @@ public final class Bridge {
     private static void forwardToPortal(Bundle payload, Object content, boolean prepareDrag) {
         Context context = currentContext();
         if (context == null) {
-            Log.w(TAG, "forward skipped: no context");
+            PortalLog.w(TAG, "forward skipped: no context");
             return;
         }
         String text = truncateTextForBroadcast(payload.getString("viewContent"), MAX_SHOW_TEXT_CHARS);
@@ -10093,14 +10101,14 @@ public final class Bridge {
                 && isAnimatedDescriptor((ParcelFileDescriptor) filePfd);
         if (animatedOriginal) {
             imageMimeType = "image/gif";
-            Log.i(TAG, "animated source detected, forwarding original bytes"
+            PortalLog.i(TAG, "animated source detected, forwarding original bytes"
                     + " (was mime=" + lowerSourceMime + ")");
         }
         boolean stagingPending = false;
         boolean preferPngForGif = sourceIsGif && dragBitmap != null && !animatedOriginal;
         if (prepareDrag) {
             if (sDragStartedGeneration == sGestureGeneration) {
-                Log.i(TAG, "forwardToPortal(prepareDrag=true) skipped: already started for generation "
+                PortalLog.i(TAG, "forwardToPortal(prepareDrag=true) skipped: already started for generation "
                         + sGestureGeneration);
                 return;
             }
@@ -10175,7 +10183,7 @@ public final class Bridge {
             imageMimeType = TextUtils.isEmpty(normalizedMime) ? "application/octet-stream" : normalizedMime;
             payload.putString("stagedImageMime", imageMimeType);
             intent.putExtra("imageMimeType", imageMimeType);
-            Log.i(TAG, "staged image name=" + imageCacheName
+            PortalLog.i(TAG, "staged image name=" + imageCacheName
                     + " mime=" + imageMimeType
                     + " sourceMime=" + lowerSourceMime
                     + " bitmap=" + describeBitmap(payload));
@@ -10191,7 +10199,7 @@ public final class Bridge {
             intent.putExtra("imageUri", imageContentUri.toString());
             intent.putExtra("imageFileName", imageFileName);
             intent.putExtra("imageMimeType", imageMimeType);
-            Log.i(TAG, "staged image uri=" + imageContentUri);
+            PortalLog.i(TAG, "staged image uri=" + imageContentUri);
         }
         if (dragBitmap != null) {
             // Compressed thumbnail for UI/QR scan only (never send raw Bitmap over broadcast Parcel)
@@ -10205,7 +10213,7 @@ public final class Bridge {
         if (source != null) {
             intent.putExtra("sourcePkg", source);
         }
-        Log.i(TAG, "forward -> portal text=" + (text == null ? "null" : text.length() + " chars")
+        PortalLog.i(TAG, "forward -> portal text=" + (text == null ? "null" : text.length() + " chars")
                 + " bitmap=" + describeBitmap(payload)
                 + " file=" + (filePfd == null ? "null" : payload.getString("fileName"))
                 + " cache=" + imageCacheName
@@ -10225,13 +10233,13 @@ public final class Bridge {
             sysUiBroadcast.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
             int parcelSize = enforceBroadcastParcelBudget(sysUiBroadcast, MAX_SHOW_PARCEL_BYTES);
             if (parcelSize < 0) {
-                Log.w(TAG, "forward SHOW broadcast skipped: parcel exceeds budget");
+                PortalLog.w(TAG, "forward SHOW broadcast skipped: parcel exceeds budget");
             } else {
                 context.sendBroadcast(sysUiBroadcast);
-                Log.i(TAG, "forward SHOW broadcast sent to SystemUI parcel=" + parcelSize + "B");
+                PortalLog.i(TAG, "forward SHOW broadcast sent to SystemUI parcel=" + parcelSize + "B");
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "forward SHOW broadcast to SystemUI failed", throwable);
+            PortalLog.w(TAG, "forward SHOW broadcast to SystemUI failed", throwable);
         }
     }
 
@@ -10308,7 +10316,7 @@ public final class Bridge {
             return;
         }
         sActiveShadowSquare = square;
-        Log.i(TAG, "shadow update called square=" + square);
+        PortalLog.i(TAG, "shadow update called square=" + square);
         Runnable action = () -> animateShadowMorph(view, square);
         if (Looper.myLooper() != Looper.getMainLooper()) {
             sMainHandler.post(action);
@@ -10348,7 +10356,7 @@ public final class Bridge {
             }
         } catch (Throwable ignored) {
         }
-        Log.i(TAG, "shadow dim=" + dim);
+        PortalLog.i(TAG, "shadow dim=" + dim);
     }
 
     private static int sLastNotifiedState = -1;
@@ -10385,9 +10393,9 @@ public final class Bridge {
             sysUiIntent.setPackage("com.android.systemui");
             context.sendBroadcast(sysUiIntent);
 
-            Log.i(TAG, "notified portal drag state=" + state + " x=" + x + " y=" + y + " pos=" + sTriggerPosition);
+            PortalLog.i(TAG, "notified portal drag state=" + state + " x=" + x + " y=" + y + " pos=" + sTriggerPosition);
         } catch (Throwable t) {
-            Log.w(TAG, "notifyPortalDragState failed", t);
+            PortalLog.w(TAG, "notifyPortalDragState failed", t);
         }
     }
 
@@ -10434,10 +10442,10 @@ public final class Bridge {
             }
             View view = sLastTouchView;
             if (view == null || !view.isAttachedToWindow()) {
-                Log.i(TAG, "system drag skipped: no attached view");
+                PortalLog.i(TAG, "system drag skipped: no attached view");
                 return false;
             }
-            Log.i(TAG, "startSystemDrag enter target=" + view.getClass().getName()
+            PortalLog.i(TAG, "startSystemDrag enter target=" + view.getClass().getName()
                     + " roots=" + getGlobalRootViews().size());
             if (context == null) {
                 context = view.getContext();
@@ -10447,14 +10455,14 @@ public final class Bridge {
                 return false;
             }
             if (SystemClock.uptimeMillis() - sLastTouchAt > Math.max(3000, sLongPressDurationMs + 2000)) {
-                Log.i(TAG, "system drag skipped: stale long press");
+                PortalLog.i(TAG, "system drag skipped: stale long press");
                 return false;
             }
             if (TextUtils.isEmpty(text) && bitmap == null && imageUri == null) {
                 return false;
             }
             if (!CaptureTiming.shouldStartDragImmediately(sImmediateDragShadow, sMovedSinceDown)) {
-                Log.i(TAG, "system drag skipped: stationary long press");
+                PortalLog.i(TAG, "system drag skipped: stationary long press");
                 return false;
             }
             View target = view;
@@ -10495,14 +10503,14 @@ public final class Bridge {
                 ClipData.Item item = new ClipData.Item(
                         TextUtils.isEmpty(text) ? null : text, null, null, imageUri);
                 clip = new ClipData(description, item);
-                Log.i(TAG, "startSystemDrag: dragging URI " + imageUri + " mime=" + mime + " label=" + clipLabel);
+                PortalLog.i(TAG, "startSystemDrag: dragging URI " + imageUri + " mime=" + mime + " label=" + clipLabel);
             } else {
                 ClipDescription description = new ClipDescription("content",
                         new String[]{"text/plain", "application/x-dragshare"});
                 attachDragCircle(description, view.getResources().getDisplayMetrics().density);
                 ClipData.Item item = new ClipData.Item(TextUtils.isEmpty(text) ? "" : text);
                 clip = new ClipData(description, item);
-                Log.i(TAG, "startSystemDrag: dragging text length=" + (text == null ? 0 : text.length()));
+                PortalLog.i(TAG, "startSystemDrag: dragging text length=" + (text == null ? 0 : text.length()));
             }
 
             DisplayMetrics metrics = view.getResources().getDisplayMetrics();
@@ -10597,7 +10605,7 @@ public final class Bridge {
                                 }
                             }
                             if (inHotZone != sActiveShadowSquare) {
-                                Log.i(TAG, "onDrag hotZone=" + inHotZone + " screenX=" + screenX + " screenY=" + screenY + " pos=" + sTriggerPosition);
+                                PortalLog.i(TAG, "onDrag hotZone=" + inHotZone + " screenX=" + screenX + " screenY=" + screenY + " pos=" + sTriggerPosition);
                                 updateSystemShadow(inHotZone);
                                 notifyPortalDragState(v.getContext(), inHotZone ? 2 : 1, screenX, screenY);
                                 lastNotifiedMotionX = screenX;
@@ -10689,11 +10697,11 @@ public final class Bridge {
                 sActiveDragBitmap = null;
                 sGestureState.set(STATE_IDLE);
             }
-            Log.i(TAG, "system drag started=" + started + " target=" + target.getClass().getName()
+            PortalLog.i(TAG, "system drag started=" + started + " target=" + target.getClass().getName()
                     + " text=" + (text == null ? "null" : text.length()));
             return started;
         } catch (Throwable throwable) {
-            Log.w(TAG, "startSystemDrag failed", throwable);
+            PortalLog.w(TAG, "startSystemDrag failed", throwable);
             return false;
         }
     }
@@ -10774,7 +10782,7 @@ public final class Bridge {
             //    the view hierarchy (including rootGroup itself) when reflection is permitted.
             clearDragAcceptRecursive(rootGroup, 0);
         } catch (Throwable throwable) {
-            Log.w(TAG, "suppressChildDragTargets failed", throwable);
+            PortalLog.w(TAG, "suppressChildDragTargets failed", throwable);
         }
     }
 
@@ -11268,10 +11276,10 @@ public final class Bridge {
                         sLastTouchPoint.x, sLastTouchPoint.y, 0);
                 decor.dispatchTouchEvent(cancel);
                 cancel.recycle();
-                Log.i(TAG, "sent ACTION_CANCEL to decor");
+                PortalLog.i(TAG, "sent ACTION_CANCEL to decor");
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "cancelAppLongPress failed", throwable);
+            PortalLog.w(TAG, "cancelAppLongPress failed", throwable);
         }
     }
 
@@ -11343,7 +11351,7 @@ public final class Bridge {
                 dismissTextSelectionUi(textView);
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "dismissTextSelectionUi failed", throwable);
+            PortalLog.w(TAG, "dismissTextSelectionUi failed", throwable);
         }
     }
 
@@ -11535,7 +11543,7 @@ public final class Bridge {
             } catch (Throwable ignored) {
             }
         }
-        Log.i(TAG, "text selection ui dismissed selection=" + hadSelection
+        PortalLog.i(TAG, "text selection ui dismissed selection=" + hadSelection
                 + " actionMode=" + hadActionMode + " stopped=" + stopped
                 + " handlesHidden=" + handlesHidden
                 + " view=" + textView.getClass().getName());
@@ -11554,7 +11562,7 @@ public final class Bridge {
             method.invoke(target);
             return true;
         } catch (Throwable throwable) {
-            Log.w(TAG, "invokeNoArg " + name + " failed: " + throwable.getClass().getName());
+            PortalLog.w(TAG, "invokeNoArg " + name + " failed: " + throwable.getClass().getName());
             return false;
         }
     }
@@ -11605,9 +11613,9 @@ public final class Bridge {
             decorGroup.setOnDragListener((v, event) -> handleTiltDrag(context, decorGroup, bar, event));
             sMainHandler.removeCallbacks(sTiltTimeout);
             sMainHandler.postDelayed(sTiltTimeout, 15000);
-            Log.i(TAG, "tilt prepared, bar=" + barHeight);
+            PortalLog.i(TAG, "tilt prepared, bar=" + barHeight);
         } catch (Throwable throwable) {
-            Log.w(TAG, "showTiltEffect failed", throwable);
+            PortalLog.w(TAG, "showTiltEffect failed", throwable);
             hideTiltEffect();
         }
     }
@@ -11653,7 +11661,7 @@ public final class Bridge {
                 }
             }
         } catch (Throwable throwable) {
-            Log.d(TAG, "transformOtherRoots unavailable: " + throwable);
+            PortalLog.d(TAG, "transformOtherRoots unavailable: " + throwable);
         }
     }
 
@@ -11678,7 +11686,7 @@ public final class Bridge {
                 transformOtherRoots(sTiltDecor, p);
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "updateTiltProgress failed", throwable);
+            PortalLog.w(TAG, "updateTiltProgress failed", throwable);
         }
     }
 
@@ -11741,7 +11749,7 @@ public final class Bridge {
                     return true;
             }
         } catch (Throwable throwable) {
-            Log.w(TAG, "handleTiltDrag failed", throwable);
+            PortalLog.w(TAG, "handleTiltDrag failed", throwable);
             return true;
         }
     }
@@ -11772,7 +11780,7 @@ public final class Bridge {
             if (target.kind == BridgeTarget.KIND_SAVE) {
                 ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
                 clipboard.setPrimaryClip(ClipData.newPlainText("portal", text == null ? "" : text));
-                Log.i(TAG, "bridge target save text=" + (text == null ? "null" : text.length()));
+                PortalLog.i(TAG, "bridge target save text=" + (text == null ? "null" : text.length()));
                 return;
             }
             if (target.kind == BridgeTarget.KIND_SEARCH) {
@@ -11790,9 +11798,9 @@ public final class Bridge {
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(intent);
-            Log.i(TAG, "bridge target share pkg=" + target.packageName);
+            PortalLog.i(TAG, "bridge target share pkg=" + target.packageName);
         } catch (Throwable throwable) {
-            Log.w(TAG, "performBridgeTarget failed", throwable);
+            PortalLog.w(TAG, "performBridgeTarget failed", throwable);
         }
     }
 
@@ -12083,7 +12091,7 @@ public final class Bridge {
                                 Layout.Alignment.ALIGN_NORMAL, lineSpacingMult, 0f, true);
                     }
                 } catch (Throwable t) {
-                    Log.w(TAG, "StaticLayout creation failed", t);
+                    PortalLog.w(TAG, "StaticLayout creation failed", t);
                 }
 
                 int padding = dp(12);

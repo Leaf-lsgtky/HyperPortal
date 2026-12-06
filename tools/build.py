@@ -132,6 +132,7 @@ def build_aes(clean=False, version_code=1000000056, unsigned=False):
     bridge_src_files = list(cfg.AES_SRC.rglob("*.java"))
     if not bridge_src_files:
         raise RuntimeError("No Java files found in aes/src!")
+    bridge_src_files += list((cfg.ROOT_DIR / "shared" / "src" / "main" / "java").rglob("*.java"))
     
     javac_cmd = [
         "javac", "-encoding", "utf-8", "--release", "11",

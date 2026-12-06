@@ -11,7 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
-import android.util.Log
+import com.github.leaf.hyperportal.util.PortalLog as Log
 import android.widget.FrameLayout
 import android.widget.Toast
 

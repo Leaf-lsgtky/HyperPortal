@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -24,6 +25,7 @@ import com.github.leaf.hyperportal.bigbang.TextSegmenter
 import com.github.leaf.hyperportal.data.HyperPortalPreferences
 import com.github.leaf.hyperportal.ui.component.PortalPageScaffold
 import com.github.leaf.hyperportal.ui.component.nextBlock
+import com.github.leaf.hyperportal.util.PortalLog
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -42,6 +44,9 @@ fun SettingsPage(bottomPadding: Dp) {
     val context = LocalContext.current
     var masterSwitch by remember {
         mutableStateOf(HyperPortalPreferences.getConfig(context).masterSwitch)
+    }
+    var logLevel by remember {
+        mutableIntStateOf(HyperPortalPreferences.getConfig(context).logLevel)
     }
     var dragGlowEnabled by remember {
         mutableStateOf(HyperPortalPreferences.getConfig(context).dragGlowEnabled)
@@ -96,6 +101,7 @@ fun SettingsPage(bottomPadding: Dp) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 val config = HyperPortalPreferences.getConfig(context)
                 masterSwitch = config.masterSwitch
+                logLevel = config.logLevel
                 dragGlowEnabled = config.dragGlowEnabled
                 transferDockIsland = config.transferDockIsland
                 landscapeTrigger = config.landscapeTrigger
@@ -384,6 +390,31 @@ fun SettingsPage(bottomPadding: Dp) {
                     enabled = masterSwitch,
                     onClick = {
                         context.startActivity(Intent(context, BlacklistActivity::class.java))
+                    },
+                )
+            }
+        }
+
+        item(key = "title_diagnostics") {
+            SmallTitle(text = stringResource(R.string.diagnostics_title))
+        }
+        item(key = "card_diagnostics") {
+            Card(modifier = Modifier.nextBlock()) {
+                val levels = listOf(
+                    PortalLog.OFF, PortalLog.ERROR, PortalLog.WARN,
+                    PortalLog.INFO, PortalLog.DEBUG, PortalLog.VERBOSE,
+                )
+                OverlayDropdownPreference(
+                    title = stringResource(R.string.log_level_title),
+                    summary = stringResource(
+                        if (logLevel == PortalLog.OFF) R.string.log_level_summary_off
+                        else R.string.log_level_summary,
+                    ),
+                    items = stringArrayResource(R.array.log_level_entries).toList(),
+                    selectedIndex = levels.indexOf(logLevel),
+                    onSelectedIndexChange = { index ->
+                        logLevel = levels[index]
+                        HyperPortalPreferences.setLogLevel(context, logLevel)
                     },
                 )
             }

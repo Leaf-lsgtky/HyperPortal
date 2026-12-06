@@ -28,7 +28,7 @@ import android.os.Build;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.DisplayMetrics;
-import android.util.Log;
+import com.github.leaf.hyperportal.util.PortalLog;
 import android.util.TypedValue;
 import android.view.DragEvent;
 import android.view.Gravity;
@@ -493,7 +493,7 @@ public class TransferDockPanel extends FrameLayout {
                 mDragPanelAside = false;
                 mDragScreenX = -1f;
                 boolean success = event.getResult();
-                Log.i(TAG, "ACTION_DRAG_ENDED received in TransferDockPanel, success=" + success);
+                PortalLog.i(TAG, "ACTION_DRAG_ENDED received in TransferDockPanel, success=" + success);
                 if (mController != null) {
                     mController.onPanelDragEnded(success);
                 } else {
@@ -648,7 +648,7 @@ public class TransferDockPanel extends FrameLayout {
             mBlurAvailable = true;
             mDrawerLayout.setBackground(buildLocalBlurBackground());
             applyTheme();
-            Log.i(TAG, "local BackgroundBlurDrawable installed");
+            PortalLog.i(TAG, "local BackgroundBlurDrawable installed");
         } catch (Throwable t) {
             mLocalBlurDrawable = null;
             mBlurSetRadius = null;
@@ -657,7 +657,7 @@ public class TransferDockPanel extends FrameLayout {
             mBlurAvailable = false;
             mDrawerLayout.setBackground(buildPanelBackground());
             applyTheme();
-            Log.w(TAG, "local blur unavailable, using translucent panel", t);
+            PortalLog.w(TAG, "local blur unavailable, using translucent panel", t);
         }
     }
 
@@ -677,7 +677,7 @@ public class TransferDockPanel extends FrameLayout {
             mLocalBlurDrawable.invalidateSelf();
             return true;
         } catch (Throwable t) {
-            Log.w(TAG, "configure local blur failed", t);
+            PortalLog.w(TAG, "configure local blur failed", t);
             return false;
         }
     }
@@ -858,7 +858,7 @@ public class TransferDockPanel extends FrameLayout {
         if (item.getType() != TransferDockItem.TYPE_TEXT) {
             Uri uri = TransferDockFiles.uriFor(item);
             if (uri == null) {
-                Log.w(TAG, "cannot export non-text item for drag: " + item.getTitle());
+                PortalLog.w(TAG, "cannot export non-text item for drag: " + item.getTitle());
                 return null;
             }
             String mime = item.getMimeType();
@@ -884,7 +884,7 @@ public class TransferDockPanel extends FrameLayout {
             // the text slot: text/plain targets would otherwise accept the
             // image drag and insert a title string instead of the bitmap.
             ClipData.Item clipItem = new ClipData.Item(null, null, null, uri);
-            Log.i(TAG, "startDragOut: uri=" + uri + " mime=" + mime
+            PortalLog.i(TAG, "startDragOut: uri=" + uri + " mime=" + mime
                     + " types=" + mimeTypes);
             return new ClipData(desc, clipItem);
         }
@@ -982,7 +982,7 @@ public class TransferDockPanel extends FrameLayout {
                     () -> shareItem(item),
                     () -> deleteItem(item));
         } catch (Throwable t) {
-            Log.w(TAG, "Miuix item dialog failed, using platform fallback", t);
+            PortalLog.w(TAG, "Miuix item dialog failed, using platform fallback", t);
             showItemOptionsLegacy(item);
         }
     }
@@ -1067,7 +1067,7 @@ public class TransferDockPanel extends FrameLayout {
             }
             dialog.show();
         } catch (Throwable t) {
-            Log.w(TAG, "showItemOptionsLegacy dialog failed, fallback to copy", t);
+            PortalLog.w(TAG, "showItemOptionsLegacy dialog failed, fallback to copy", t);
             copyItem(item);
         }
     }

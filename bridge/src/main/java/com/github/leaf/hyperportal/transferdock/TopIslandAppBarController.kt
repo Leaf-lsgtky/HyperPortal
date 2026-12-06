@@ -5,7 +5,7 @@ import android.content.ClipData
 import android.graphics.Rect
 import android.os.Handler
 import android.os.SystemClock
-import android.util.Log
+import com.github.leaf.hyperportal.util.PortalLog as Log
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView

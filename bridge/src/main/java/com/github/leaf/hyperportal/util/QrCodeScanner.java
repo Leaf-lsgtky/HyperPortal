@@ -5,7 +5,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
-import android.util.Log;
+import com.github.leaf.hyperportal.util.PortalLog;
 
 import androidx.annotation.Nullable;
 
@@ -78,7 +78,7 @@ public final class QrCodeScanner {
             Result result = new MultiFormatReader().decode(binaryBitmap, hints);
             long elapsed = System.currentTimeMillis() - startTime;
             if (result != null && result.getText() != null && !result.getText().isEmpty()) {
-                Log.i(TAG, "QR code recognized in " + elapsed + "ms: " + result.getText());
+                PortalLog.i(TAG, "QR code recognized in " + elapsed + "ms: " + result.getText());
                 return result.getText();
             }
         } catch (Throwable ignored) {
@@ -126,7 +126,7 @@ public final class QrCodeScanner {
             bmp.recycle();
             return result;
         } catch (Throwable t) {
-            Log.w(TAG, "scan uri failed: " + uri, t);
+            PortalLog.w(TAG, "scan uri failed: " + uri, t);
             return null;
         }
     }

@@ -78,6 +78,10 @@ android {
         compose = true
     }
 
+    sourceSets.named("main") {
+        java.srcDir("../shared/src/main/java")
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = false

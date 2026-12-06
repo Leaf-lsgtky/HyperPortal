@@ -1,5 +1,17 @@
 <resources>
     <string name="app_name">HyperPortal</string>
+    <string name="diagnostics_title">日志与调试</string>
+    <string name="log_level_title">日志等级</string>
+    <string name="log_level_summary_off">关闭 HyperPortal 的运行日志输出</string>
+    <string name="log_level_summary">记录所选等级及更严重的日志；调试和详细等级仅建议排查问题时开启</string>
+    <string-array name="log_level_entries">
+        <item>关闭</item>
+        <item>错误（Error）</item>
+        <item>警告（Warn）</item>
+        <item>信息（Info，默认）</item>
+        <item>调试（Debug）</item>
+        <item>详细（Verbose）</item>
+    </string-array>
     <string name="drag_glow_title">拖拽光效</string>
     <string name="drag_glow_summary_enabled">拖拽时显示底部或右侧光效，适用于侧边栏和超级岛中转站</string>
     <string name="drag_glow_summary_disabled">光效已关闭，拖拽、应用条和中转站仍可使用</string>

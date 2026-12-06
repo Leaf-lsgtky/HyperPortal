@@ -11,7 +11,7 @@ import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.service.notification.StatusBarNotification
-import android.util.Log
+import com.github.leaf.hyperportal.util.PortalLog as Log
 import android.view.DragEvent
 import android.view.MotionEvent
 import android.view.View

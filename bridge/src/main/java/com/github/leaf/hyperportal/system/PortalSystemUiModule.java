@@ -41,7 +41,7 @@ import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.util.Locale;
 import android.text.TextUtils;
-import android.util.Log;
+import com.github.leaf.hyperportal.util.PortalLog;
 import android.util.TypedValue;
 import android.view.DragEvent;
 import android.view.Gravity;
@@ -300,7 +300,7 @@ public final class PortalSystemUiModule {
             // Only the main SystemUI process owns the portal window and the
             // FileProvider hooks; a ":xxx" helper process must not install a
             // second overlay or answer drag broadcasts.
-            Log.i(TAG, "skipping portal overlay in secondary SystemUI process");
+            PortalLog.i(TAG, "skipping portal overlay in secondary SystemUI process");
             return;
         }
         try {
@@ -330,10 +330,10 @@ public final class PortalSystemUiModule {
                     sSysUiContext = ((Application) currentApp).getApplicationContext();
                     ensureProviderHooksForContext(sSysUiContext);
                     sHandler.post(() -> initOverlay(sSysUiContext));
-                    xposed.log(Log.INFO, TAG, "SystemUI already running, overlay initialized immediately!");
+                    if (PortalLog.isEnabled(PortalLog.INFO)) xposed.log(PortalLog.INFO, TAG, "SystemUI already running, overlay initialized immediately!");
                 }
             } catch (Throwable t) {
-                xposed.log(Log.WARN, TAG, "currentApplication check skipped: " + t.getMessage());
+                if (PortalLog.isEnabled(PortalLog.WARN)) xposed.log(PortalLog.WARN, TAG, "currentApplication check skipped: " + t.getMessage());
             }
 
             Class<?> appClass = null;
@@ -353,16 +353,16 @@ public final class PortalSystemUiModule {
                         sSysUiContext = app.getApplicationContext();
                         ensureProviderHooksForContext(sSysUiContext);
                         sHandler.post(() -> initOverlay(sSysUiContext));
-                        xposed.log(Log.INFO, TAG, "SystemUIApplication.onCreate intercepted, overlay initialized!");
+                        if (PortalLog.isEnabled(PortalLog.INFO)) xposed.log(PortalLog.INFO, TAG, "SystemUIApplication.onCreate intercepted, overlay initialized!");
                     }
                 } catch (Throwable t) {
-                    xposed.log(Log.ERROR, TAG, "initOverlay failed", t);
+                    if (PortalLog.isEnabled(PortalLog.ERROR)) xposed.log(PortalLog.ERROR, TAG, "initOverlay failed", t);
                 }
                 return result;
             });
-            xposed.log(Log.INFO, TAG, "Hooked SystemUIApplication.onCreate successfully!");
+            if (PortalLog.isEnabled(PortalLog.INFO)) xposed.log(PortalLog.INFO, TAG, "Hooked SystemUIApplication.onCreate successfully!");
         } catch (Throwable throwable) {
-            xposed.log(Log.ERROR, TAG, "Failed to hook SystemUI", throwable);
+            if (PortalLog.isEnabled(PortalLog.ERROR)) xposed.log(PortalLog.ERROR, TAG, "Failed to hook SystemUI", throwable);
         }
     }
 
@@ -393,7 +393,7 @@ public final class PortalSystemUiModule {
                 hookProviderClass(sXposed, cls);
             }
         } catch (Throwable t) {
-            Log.w(TAG, "ensureProviderHooksForContext failed", t);
+            PortalLog.w(TAG, "ensureProviderHooksForContext failed", t);
         }
     }
 
@@ -407,10 +407,10 @@ public final class PortalSystemUiModule {
                     xposed.hook(openFile)
                             .setId("sysui-fp-openFile-" + cur.getName())
                             .intercept(PortalSystemUiModule::onProviderOpenFile);
-                    xposed.log(Log.INFO, TAG, "Hooked provider openFile on " + cur.getName());
+                    if (PortalLog.isEnabled(PortalLog.INFO)) xposed.log(PortalLog.INFO, TAG, "Hooked provider openFile on " + cur.getName());
                 } catch (NoSuchMethodException ignored) {
                 } catch (Throwable t) {
-                    xposed.log(Log.WARN, TAG, "Failed hooking openFile on " + cur.getName(), t);
+                    if (PortalLog.isEnabled(PortalLog.WARN)) xposed.log(PortalLog.WARN, TAG, "Failed hooking openFile on " + cur.getName(), t);
                 }
                 try {
                     Method query = cur.getDeclaredMethod("query",
@@ -418,20 +418,20 @@ public final class PortalSystemUiModule {
                     xposed.hook(query)
                             .setId("sysui-fp-query-" + cur.getName())
                             .intercept(PortalSystemUiModule::onProviderQuery);
-                    xposed.log(Log.INFO, TAG, "Hooked provider query on " + cur.getName());
+                    if (PortalLog.isEnabled(PortalLog.INFO)) xposed.log(PortalLog.INFO, TAG, "Hooked provider query on " + cur.getName());
                 } catch (NoSuchMethodException ignored) {
                 } catch (Throwable t) {
-                    xposed.log(Log.WARN, TAG, "Failed hooking query on " + cur.getName(), t);
+                    if (PortalLog.isEnabled(PortalLog.WARN)) xposed.log(PortalLog.WARN, TAG, "Failed hooking query on " + cur.getName(), t);
                 }
                 try {
                     Method getType = cur.getDeclaredMethod("getType", Uri.class);
                     xposed.hook(getType)
                             .setId("sysui-fp-getType-" + cur.getName())
                             .intercept(PortalSystemUiModule::onProviderGetType);
-                    xposed.log(Log.INFO, TAG, "Hooked provider getType on " + cur.getName());
+                    if (PortalLog.isEnabled(PortalLog.INFO)) xposed.log(PortalLog.INFO, TAG, "Hooked provider getType on " + cur.getName());
                 } catch (NoSuchMethodException ignored) {
                 } catch (Throwable t) {
-                    xposed.log(Log.WARN, TAG, "Failed hooking getType on " + cur.getName(), t);
+                    if (PortalLog.isEnabled(PortalLog.WARN)) xposed.log(PortalLog.WARN, TAG, "Failed hooking getType on " + cur.getName(), t);
                 }
             }
             cur = cur.getSuperclass();
@@ -851,6 +851,8 @@ public final class PortalSystemUiModule {
             android.content.SharedPreferences prefs =
                     context.getSharedPreferences(CONFIG_CACHE_PREFS, Context.MODE_PRIVATE);
             bundle.putBoolean("config_ready", prefs.getBoolean("config_ready", false));
+            bundle.putInt(PortalLog.KEY_LOG_LEVEL, PortalLog.normalizeLevel(
+                    prefs.getInt(PortalLog.KEY_LOG_LEVEL, PortalLog.DEFAULT_LEVEL)));
             bundle.putBoolean("master_switch", prefs.getBoolean("master_switch", true));
             bundle.putBoolean(KEY_DRAG_GLOW_ENABLED,
                     prefs.getBoolean(KEY_DRAG_GLOW_ENABLED, DEFAULT_DRAG_GLOW_ENABLED));
@@ -944,7 +946,7 @@ public final class PortalSystemUiModule {
                 // Register first: from here on every drag is handled, even
                 // while the rest of the warm-up is still running.
                 overlay.registerReceivers();
-                Log.i(TAG, "drag receiver registered in "
+                PortalLog.i(TAG, "drag receiver registered in "
                         + (SystemClock.uptimeMillis() - started) + "ms ("
                         + msSinceProcessStart() + "ms after process start)");
                 overlay.warmUp();
@@ -952,7 +954,7 @@ public final class PortalSystemUiModule {
                 SystemUiOverlay failed = sOverlay;
                 sOverlay = null;
                 if (failed != null) failed.dispose();
-                Log.e(TAG, "Failed to instantiate SystemUiOverlay", t);
+                PortalLog.e(TAG, "Failed to instantiate SystemUiOverlay", t);
                 return;
             }
         }
@@ -963,7 +965,7 @@ public final class PortalSystemUiModule {
             // on-demand grants only covered apps that had staged a drag file,
             // so a fresh boot with text-only drags showed "not handshaken".
             grantIncomingPrefixToPackage(context, PortalShareContract.PORTAL_PACKAGE);
-            Log.i(TAG, "SystemUiOverlay attached and listening for drag events!");
+            PortalLog.i(TAG, "SystemUiOverlay attached and listening for drag events!");
         });
     }
 
@@ -975,6 +977,7 @@ public final class PortalSystemUiModule {
         private GlowView mGlowView;
         private boolean mDragGlowEnabled = DEFAULT_DRAG_GLOW_ENABLED;
         private boolean mDragGlowConfigReceived;
+        private boolean mLogLevelConfigReceived;
         private ColorOSDockBar mDockBar;
         private final List<AppTarget> mTargets = new ArrayList<>();
         private boolean mShowing = false;
@@ -1128,10 +1131,10 @@ public final class PortalSystemUiModule {
                 long started = SystemClock.uptimeMillis();
                 buildViewHierarchy();
                 mViewsReady = true;
-                Log.i(TAG, "view hierarchy ready in "
+                PortalLog.i(TAG, "view hierarchy ready in "
                         + (SystemClock.uptimeMillis() - started) + "ms");
             } catch (Throwable t) {
-                Log.e(TAG, "buildViewHierarchy failed", t);
+                PortalLog.e(TAG, "buildViewHierarchy failed", t);
             }
             return mViewsReady;
         }
@@ -1150,7 +1153,7 @@ public final class PortalSystemUiModule {
                         Uri uri = Uri.parse("content://com.github.leaf.hyperportal.files");
                         result = mContext.getContentResolver().call(uri, "getConfig", null, null);
                     } catch (Throwable t) {
-                        Log.w(TAG, "initial getConfig fallback failed", t);
+                        PortalLog.w(TAG, "initial getConfig fallback failed", t);
                     }
                     if (result != null) {
                         // The app provider returns the authoritative settings
@@ -1184,6 +1187,10 @@ public final class PortalSystemUiModule {
                 android.content.SharedPreferences prefs =
                         mContext.getSharedPreferences(CONFIG_CACHE_PREFS, Context.MODE_PRIVATE);
                 android.content.SharedPreferences.Editor editor = prefs.edit();
+                if (bundle.containsKey(PortalLog.KEY_LOG_LEVEL)) {
+                    editor.putInt(PortalLog.KEY_LOG_LEVEL, PortalLog.normalizeLevel(
+                            bundle.getInt(PortalLog.KEY_LOG_LEVEL, PortalLog.DEFAULT_LEVEL)));
+                }
                 if (bundle.containsKey("trigger_position")) {
                     editor.putString("trigger_position", bundle.getString("trigger_position"));
                 }
@@ -1283,17 +1290,20 @@ public final class PortalSystemUiModule {
             mConfigRefreshing = false;
             mConfigFetchedAt = SystemClock.uptimeMillis();
             if (result == null) {
-                Log.w(TAG, "config unavailable after " + cost + "ms, keeping defaults");
+                PortalLog.w(TAG, "config unavailable after " + cost + "ms, keeping defaults");
                 return;
             }
             if (!result.getBoolean("config_ready", false)) {
                 // A cache that has never received a full app snapshot only
                 // contains defaults. Applying it here would overwrite the
                 // trigger edge / master switch pushed by system_server.
-                Log.w(TAG, "config cache not ready after " + cost + "ms, keeping current values");
+                PortalLog.w(TAG, "config cache not ready after " + cost + "ms, keeping current values");
                 return;
             }
             mConfigLoaded = true;
+            if (!mLogLevelConfigReceived) {
+                PortalLog.setLevel(result.getInt(PortalLog.KEY_LOG_LEVEL, PortalLog.DEFAULT_LEVEL));
+            }
             if (mDockBar != null) {
                 mDockBar.setEdgeScrollMarginDp(result.getInt("edge_scroll_margin", 86));
             }
@@ -1323,7 +1333,7 @@ public final class PortalSystemUiModule {
                 pinnedOrder = result.getStringArrayList("target_pinned");
             }
             mPinnedOrder = pinnedOrder == null ? new ArrayList<>() : pinnedOrder;
-            Log.i(TAG, "config applied in " + cost + "ms master=" + mMasterEnabled
+            PortalLog.i(TAG, "config applied in " + cost + "ms master=" + mMasterEnabled
                     + " threshold=" + thresholdPct + " pos=" + mTriggerPosition);
             // The shelf may have been built with defaults while the config
             // read was still in flight (warmUp runs both in parallel).
@@ -1352,7 +1362,7 @@ public final class PortalSystemUiModule {
                 try {
                     built = buildTargetsNow(text, mime, isImage);
                 } catch (Throwable t) {
-                    Log.w(TAG, "buildTargets failed", t);
+                    PortalLog.w(TAG, "buildTargets failed", t);
                 }
                 final List<AppTarget> result = built;
                 final long cost = SystemClock.uptimeMillis() - started;
@@ -1381,7 +1391,7 @@ public final class PortalSystemUiModule {
                 mDockBar.setItems(dockItems);
             }
             syncIslandAppBarTargets();
-            Log.i(TAG, "targets ready: " + built.size() + " in " + cost + "ms");
+            PortalLog.i(TAG, "targets ready: " + built.size() + " in " + cost + "ms");
             if (mTargetsDirty) {
                 requestTargetsAsync();
                 return;
@@ -1416,7 +1426,7 @@ public final class PortalSystemUiModule {
             for (ShareTargetEntry entry : ordered) {
                 targets.add(new AppTarget(entry, createTargetAction(entry)));
             }
-            Log.i(TAG, "targets rebuilt kinds=" + contentKinds
+            PortalLog.i(TAG, "targets rebuilt kinds=" + contentKinds
                     + " candidates=" + candidates.size()
                     + " shown=" + ordered.size()
                     + " limit=" + config.limit);
@@ -1496,7 +1506,7 @@ public final class PortalSystemUiModule {
                 if (uri != null || bmp != null) {
                     dispatchWithPreparedMedia(ctx, uri, bmp, imageMime, (shareUri, resolvedMime) -> {
                         if (shareUri == null) {
-                            Log.w(TAG, "image staging failed target=" + entry.packageName);
+                            PortalLog.w(TAG, "image staging failed target=" + entry.packageName);
                             toast("图片准备失败");
                             return;
                         }
@@ -1519,7 +1529,7 @@ public final class PortalSystemUiModule {
                         ctx.startActivity(share);
                         toast("已发送至 " + entry.label);
                     } catch (Throwable t) {
-                        Log.w(TAG, "text share failed target=" + entry.packageName, t);
+                        PortalLog.w(TAG, "text share failed target=" + entry.packageName, t);
                         try {
                             Intent launchIntent = ctx.getPackageManager()
                                     .getLaunchIntentForPackage(entry.packageName);
@@ -1611,7 +1621,7 @@ public final class PortalSystemUiModule {
                 }
                 toast("无法打开 " + entry.label);
             } catch (Throwable throwable) {
-                Log.w(TAG, "rule action failed action=" + entry.action
+                PortalLog.w(TAG, "rule action failed action=" + entry.action
                         + " target=" + entry.packageName, throwable);
                 toast("无法打开 " + entry.label);
             }
@@ -1667,7 +1677,7 @@ public final class PortalSystemUiModule {
                 ctx.startActivity(BigBangContract.createIntent(
                         ctx, text, Math.round(x), Math.round(y)));
             } catch (Throwable t) {
-                Log.w(TAG, "open text segmentation failed", t);
+                PortalLog.w(TAG, "open text segmentation failed", t);
                 toast("无法打开文本分词");
             }
         }
@@ -1789,7 +1799,7 @@ public final class PortalSystemUiModule {
                     toast("复制失败");
                 }
             } catch (Throwable t) {
-                Log.w(TAG, "copyImageToClipboard failed", t);
+                PortalLog.w(TAG, "copyImageToClipboard failed", t);
                 toast("复制失败");
             }
         }
@@ -1877,7 +1887,7 @@ public final class PortalSystemUiModule {
                     target.action.onDrop(mContext, payload);
                     recordTargetUse(target.key);
                 } catch (Throwable error) {
-                    Log.w(TAG, "drop action failed", error);
+                    PortalLog.w(TAG, "drop action failed", error);
                     toastAsync("无法执行 " + target.name);
                 }
             });
@@ -1963,15 +1973,15 @@ public final class PortalSystemUiModule {
                                 transferDockSidebar().showCapsule(result);
                                 toast("已存入中转站");
                             }
-                            Log.i(TAG, "Saved to transfer dock");
+                            PortalLog.i(TAG, "Saved to transfer dock");
                         } else {
                             if (mTransferDockIsland != null) mTransferDockIsland.saveFailed();
                             toast("存入中转站失败: 无有效内容");
-                            Log.w(TAG, "saveToTransferDock failed: no content");
+                            PortalLog.w(TAG, "saveToTransferDock failed: no content");
                         }
                     });
                 } catch (Throwable t) {
-                    Log.w(TAG, "saveToTransferDock failed", t);
+                    PortalLog.w(TAG, "saveToTransferDock failed", t);
                     sHandler.post(() -> {
                         if (mTransferDockIsland != null) mTransferDockIsland.saveFailed();
                     });
@@ -2067,7 +2077,7 @@ public final class PortalSystemUiModule {
                                         }
                                     }
                                 } catch (Throwable t) {
-                                    Log.w(TAG, "saveImageToGallery failed reading uri", t);
+                                    PortalLog.w(TAG, "saveImageToGallery failed reading uri", t);
                                 }
                             }
                             if (bytesWritten == 0 && bmp != null) {
@@ -2099,7 +2109,7 @@ public final class PortalSystemUiModule {
                     }
                 }
             } catch (Throwable t) {
-                Log.w(TAG, "saveImageToGallery failed", t);
+                PortalLog.w(TAG, "saveImageToGallery failed", t);
                 toastAsync("保存失败");
             }
         }
@@ -2129,7 +2139,7 @@ public final class PortalSystemUiModule {
                     conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android)");
                     int code = conn.getResponseCode();
                     if (code < 200 || code >= 300) {
-                        Log.w(TAG, "downloadImageAsync HTTP " + code + " for " + sourceUrl);
+                        PortalLog.w(TAG, "downloadImageAsync HTTP " + code + " for " + sourceUrl);
                         return;
                     }
                     String path = parsed.getPath();
@@ -2183,11 +2193,11 @@ public final class PortalSystemUiModule {
                         // mImageUri was still null; rescan now that the URL
                         // image is actually staged.
                         triggerQrScanAsync();
-                        Log.i(TAG, "downloadImageAsync staged " + staged.getName()
+                        PortalLog.i(TAG, "downloadImageAsync staged " + staged.getName()
                                 + " " + staged.length() + " bytes");
                     });
                 } catch (Throwable t) {
-                    Log.w(TAG, "downloadImageAsync failed for " + sourceUrl, t);
+                    PortalLog.w(TAG, "downloadImageAsync failed for " + sourceUrl, t);
                     if (file != null) {
                         //noinspection ResultOfMethodCallIgnored
                         file.delete();
@@ -2206,7 +2216,7 @@ public final class PortalSystemUiModule {
          */
         private Uri stageBitmapInPortal(Context ctx, Bitmap bmp, String prefix) {
             if (bmp == null || bmp.isRecycled()) {
-                Log.w(TAG, "stageBitmapInPortal skipped: bitmap unavailable");
+                PortalLog.w(TAG, "stageBitmapInPortal skipped: bitmap unavailable");
                 return null;
             }
             String name = sanitizeIncomingFileName(prefix + SystemClock.uptimeMillis() + ".png");
@@ -2215,16 +2225,16 @@ public final class PortalSystemUiModule {
             Uri target = Uri.parse(INCOMING_URI_PREFIX + Uri.encode(name));
             try (OutputStream output = new FileOutputStream(file)) {
                 if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, output)) {
-                    Log.w(TAG, "stageBitmapInPortal: PNG compression failed");
+                    PortalLog.w(TAG, "stageBitmapInPortal: PNG compression failed");
                     return null;
                 }
                 output.flush();
                 pruneIncomingCache(dir, file);
-                Log.i(TAG, "stageBitmapInPortal " + name + " "
+                PortalLog.i(TAG, "stageBitmapInPortal " + name + " "
                         + bmp.getWidth() + "x" + bmp.getHeight());
                 return target;
             } catch (Throwable t) {
-                Log.w(TAG, "stageBitmapInPortal failed for " + target, t);
+                PortalLog.w(TAG, "stageBitmapInPortal failed for " + target, t);
                 return null;
             }
         }
@@ -2293,17 +2303,17 @@ public final class PortalSystemUiModule {
                         share.setComponent(new ComponentName(targetPkg, targetActivity));
                         try {
                             ctx.startActivity(share);
-                            Log.i(TAG, "dispatchImageShare direct component=" + targetPkg + "/" + targetActivity
+                            PortalLog.i(TAG, "dispatchImageShare direct component=" + targetPkg + "/" + targetActivity
                                     + " uri=" + uri + " mime=" + mime);
                             return;
                         } catch (Throwable componentError) {
-                            Log.w(TAG, "direct component share failed, falling back to package", componentError);
+                            PortalLog.w(TAG, "direct component share failed, falling back to package", componentError);
                             share.setComponent(null);
                         }
                     }
                     share.setPackage(targetPkg);
                     ctx.startActivity(share);
-                    Log.i(TAG, "dispatchImageShare direct target=" + targetPkg
+                    PortalLog.i(TAG, "dispatchImageShare direct target=" + targetPkg
                             + " uri=" + uri + " mime=" + mime);
                     return;
                 }
@@ -2327,10 +2337,10 @@ public final class PortalSystemUiModule {
                     proxy.putExtra(PortalShareContract.EXTRA_SHARE_TEXT, text);
                 }
                 ctx.startActivity(proxy);
-                Log.i(TAG, "dispatchImageShare proxy target=" + targetPkg
+                PortalLog.i(TAG, "dispatchImageShare proxy target=" + targetPkg
                         + " uri=" + uri + " mime=" + imageMime);
             } catch (Throwable t) {
-                Log.w(TAG, "dispatchImageShare failed target=" + targetPkg
+                PortalLog.w(TAG, "dispatchImageShare failed target=" + targetPkg
                         + " uri=" + uri, t);
                 toast("无法分享图片");
             }
@@ -2359,7 +2369,7 @@ public final class PortalSystemUiModule {
                     chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     ctx.startActivity(chooser);
-                    Log.i(TAG, "dispatchSystemShare direct chooser started uri=" + uri);
+                    PortalLog.i(TAG, "dispatchSystemShare direct chooser started uri=" + uri);
                     return;
                 }
                 Intent proxy = new Intent();
@@ -2382,9 +2392,9 @@ public final class PortalSystemUiModule {
                     proxy.putExtra(PortalShareContract.EXTRA_SHARE_TEXT, text);
                 }
                 ctx.startActivity(proxy);
-                Log.i(TAG, "dispatchSystemShare chooser started uri=" + uri);
+                PortalLog.i(TAG, "dispatchSystemShare chooser started uri=" + uri);
             } catch (Throwable t) {
-                Log.w(TAG, "dispatchSystemShare failed", t);
+                PortalLog.w(TAG, "dispatchSystemShare failed", t);
                 toast("无法打开系统分享");
             }
         }
@@ -2488,7 +2498,7 @@ public final class PortalSystemUiModule {
                     ColorOSDockBar.DockItem hit = mShowing && mCurrentState == 2 && mDockBar != null
                             && mDockBar.isShown() && mDockBar.isEnabled()
                             ? mDockBar.findHitTarget(rawX, rawY) : null;
-                    Log.i(TAG, "ACTION_DROP hit=" + (hit == null ? "null" : hit.label)
+                    PortalLog.i(TAG, "ACTION_DROP hit=" + (hit == null ? "null" : hit.label)
                             + " text=" + (mText == null ? "null" : mText.length())
                             + " bmp=" + (mBitmap == null ? "null" : mBitmap.getWidth() + "x" + mBitmap.getHeight())
                             + " uri=" + mImageUri + " mime=" + mImageMime);
@@ -2694,7 +2704,7 @@ public final class PortalSystemUiModule {
                     try {
                         handleIntent(intent, getSentFromUid());
                     } catch (Throwable t) {
-                        Log.e(TAG, "handleIntent failed in SystemUI", t);
+                        PortalLog.e(TAG, "handleIntent failed in SystemUI", t);
                     }
                 }
             };
@@ -2710,10 +2720,10 @@ public final class PortalSystemUiModule {
                     if (sDisposed) return;
                     int uid = getSentFromUid();
                     if (!isTrustedStatusCaller(context, uid)) {
-                        Log.w(TAG, "ignoring untrusted SystemUI restart request uid=" + uid);
+                        PortalLog.w(TAG, "ignoring untrusted SystemUI restart request uid=" + uid);
                         return;
                     }
-                    Log.i(TAG, "SystemUI restart requested uid=" + uid);
+                    PortalLog.i(TAG, "SystemUI restart requested uid=" + uid);
                     // Let the app's ordered-broadcast result receiver know
                     // that a live SystemUI module handled the request before
                     // the process goes away.
@@ -2793,6 +2803,10 @@ public final class PortalSystemUiModule {
          * is never stale for more than one broadcast. No provider call.
          */
         private void applyConfigBroadcast(Intent intent) {
+            if (intent.hasExtra(PortalLog.KEY_LOG_LEVEL)) {
+                mLogLevelConfigReceived = true;
+                PortalLog.setLevel(intent.getIntExtra(PortalLog.KEY_LOG_LEVEL, PortalLog.DEFAULT_LEVEL));
+            }
             final String previousPosition = mTriggerPosition;
             boolean rebuildTargets = true;
             if (intent.hasExtra("from_system_server")) {
@@ -2855,7 +2869,7 @@ public final class PortalSystemUiModule {
                 mConfigLoaded = true;
                 mConfigFetchedAt = SystemClock.uptimeMillis();
             }
-            Log.i(TAG, "config broadcast applied master=" + mMasterEnabled
+            PortalLog.i(TAG, "config broadcast applied master=" + mMasterEnabled
                     + " threshold=" + mTriggerThreshold + " pos=" + mTriggerPosition);
             // Target limit / pin / hidden changes need a rebuilt shelf.
             if (rebuildTargets) {
@@ -2977,7 +2991,7 @@ public final class PortalSystemUiModule {
                         sStagingRegistry.registerPending(stagingName, -1);
                     }
                 }
-                Log.i(TAG, "ACTION_SHOW text=" + (mText == null ? "null" : mText.length())
+                PortalLog.i(TAG, "ACTION_SHOW text=" + (mText == null ? "null" : mText.length())
                         + " bitmap=" + (mBitmap == null ? "null" : mBitmap.getWidth() + "x" + mBitmap.getHeight())
                         + " previewBytes=" + (mPreviewBytes == null ? 0 : mPreviewBytes.length)
                         + " uri=" + mImageUri + " url=" + mImageUrl + " mime=" + mImageMime);
@@ -3036,7 +3050,7 @@ public final class PortalSystemUiModule {
                     mWindowManager.addView(mContainer, mParams);
                     mShowing = true;
                 } catch (Throwable t) {
-                    Log.w(TAG, "addView failed", t);
+                    PortalLog.w(TAG, "addView failed", t);
                 }
             }
         }
@@ -3047,7 +3061,7 @@ public final class PortalSystemUiModule {
                     mWindowManager.removeView(mContainer);
                     mShowing = false;
                 } catch (Throwable t) {
-                    Log.w(TAG, "removeView failed", t);
+                    PortalLog.w(TAG, "removeView failed", t);
                 }
             }
         }
@@ -3067,7 +3081,7 @@ public final class PortalSystemUiModule {
             if (state > 0 && mIgnoreUntilNextPayload) return;
             if (state > 0 && !mFirstDragLogged) {
                 mFirstDragLogged = true;
-                Log.i(TAG, "first drag after process start: state=" + state
+                PortalLog.i(TAG, "first drag after process start: state=" + state
                         + " at " + msSinceProcessStart() + "ms views=" + mViewsReady
                         + " targets=" + mTargets.size() + " config=" + mConfigLoaded);
             }
@@ -3117,7 +3131,7 @@ public final class PortalSystemUiModule {
                     sHandler.postDelayed(() -> {
                         if (mCurrentState > 0 && "top".equals(mTriggerPosition)
                                 && !TransferDockNativeIsland.isAvailable()) {
-                            Log.w(TAG, "top app bar unavailable: native plug-in hooks not ready");
+                            PortalLog.w(TAG, "top app bar unavailable: native plug-in hooks not ready");
                             toast("当前系统的超级岛应用条不可用，请切换到底部或右侧");
                         }
                     }, 800);
@@ -3280,7 +3294,7 @@ public final class PortalSystemUiModule {
                     // keep it off SystemUI's main thread.
                     TargetConfig config = TargetConfig.fromProvider(mContext);
                     if (!config.enableQrScan || config.hiddenKeys.contains("builtin:qr")) {
-                        Log.i(TAG, "QR scan skipped: disabled in config");
+                        PortalLog.i(TAG, "QR scan skipped: disabled in config");
                         return;
                     }
                     String qrResult = null;
@@ -3295,7 +3309,7 @@ public final class PortalSystemUiModule {
                         sHandler.post(() -> onQrCodeDetected(finalQr, currentSession));
                     }
                 } catch (Throwable t) {
-                    Log.w(TAG, "QR scan async error", t);
+                    PortalLog.w(TAG, "QR scan async error", t);
                 }
             });
         }
@@ -3305,7 +3319,7 @@ public final class PortalSystemUiModule {
                 return;
             }
             mDetectedQrContent = qrContent;
-            Log.i(TAG, "onQrCodeDetected: " + qrContent);
+            PortalLog.i(TAG, "onQrCodeDetected: " + qrContent);
 
             for (AppTarget t : mTargets) {
                 if ("builtin:qr".equals(t.key)) {
@@ -3328,7 +3342,7 @@ public final class PortalSystemUiModule {
                         ctx.startActivity(view);
                         toast("正在打开: " + qrContent);
                     } catch (Throwable t) {
-                        Log.w(TAG, "open url failed", t);
+                        PortalLog.w(TAG, "open url failed", t);
                         ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
                         cm.setPrimaryClip(ClipData.newPlainText("HyperPortal QR", qrContent));
                         toast("已复制二维码内容");
@@ -3515,7 +3529,7 @@ public final class PortalSystemUiModule {
                     }
                 }
             } catch (Throwable t) {
-                Log.w(TAG, "honor_edge_glow load failed", t);
+                PortalLog.w(TAG, "honor_edge_glow load failed", t);
             }
 
             // 2. ColorOS Aurora Bottom Glow Shader
@@ -3630,7 +3644,7 @@ public final class PortalSystemUiModule {
                         mPaint.setShader(mShader);
                     }
                 } catch (Throwable t) {
-                    Log.w(TAG, "RuntimeShader init failed", t);
+                    PortalLog.w(TAG, "RuntimeShader init failed", t);
                     mShader = null;
                 }
             }

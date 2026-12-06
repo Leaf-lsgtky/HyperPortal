@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor;
 
 import com.github.leaf.hyperportal.data.HyperPortalPreferences;
 import com.github.leaf.hyperportal.data.PortalStatusStore;
+import com.github.leaf.hyperportal.util.PortalLog;
 
 import java.io.FileNotFoundException;
 import java.util.ArrayList;
@@ -35,6 +36,16 @@ public class PortalFileProvider extends ContentProvider {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
+        if ("getLogConfig".equals(method)) {
+            Context ctx = getContext();
+            if (ctx == null) return null;
+            // The AICR host reads diagnostics only; it must not count as an AES handshake.
+            Bundle bundle = new Bundle();
+            bundle.putInt(PortalLog.KEY_LOG_LEVEL, PortalLog.normalizeLevel(
+                    HyperPortalPreferences.INSTANCE.getPrefs(ctx).getInt(
+                            PortalLog.KEY_LOG_LEVEL, PortalLog.DEFAULT_LEVEL)));
+            return bundle;
+        }
         if ("getConfig".equals(method)) {
             Context ctx = getContext();
             if (ctx == null) return null;
@@ -45,6 +56,7 @@ public class PortalFileProvider extends ContentProvider {
             HyperPortalPreferences.Config cfg = HyperPortalPreferences.INSTANCE.getConfig(ctx);
             Bundle bundle = new Bundle();
             bundle.putBoolean("master_switch", cfg.getMasterSwitch());
+            bundle.putInt(PortalLog.KEY_LOG_LEVEL, cfg.getLogLevel());
             bundle.putBoolean(HyperPortalPreferences.KEY_DRAG_GLOW_ENABLED, cfg.getDragGlowEnabled());
             bundle.putBoolean("landscape_trigger", cfg.getLandscapeTrigger());
             bundle.putInt("edge_scroll_margin", cfg.getEdgeScrollMargin());
