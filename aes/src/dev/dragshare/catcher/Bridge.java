@@ -5410,6 +5410,17 @@ public final class Bridge {
         }
     }
 
+    private static boolean hasWeChatImageMessageParent(View view) {
+        ViewParent parent = view.getParent();
+        for (int depth = 0; parent instanceof View && depth < 3; depth++) {
+            if ("ChattingImgMvvmView".equals(parent.getClass().getSimpleName())) {
+                return true;
+            }
+            parent = parent.getParent();
+        }
+        return false;
+    }
+
     private static boolean isInvalidViewId(View view) {
         if (view == null || view.getContext() == null) {
             return false;
@@ -5422,10 +5433,13 @@ public final class Bridge {
         if (isLargeImageOnScreen(view)) {
             return false;
         }
-        // 1. WeChat (com.tencent.mm): reject avatar/thumbnail with empty contentDescription
+        // 1. WeChat: anonymous ImageViews can be avatars, masks OR message
+        // thumbnails. Message-image ancestry is authoritative even when the
+        // thumbnail has no accessibility description; do not blacklist it.
         if ("com.tencent.mm".equals(pkg)) {
             if ("ImageView".equals(view.getClass().getSimpleName())
-                    && TextUtils.isEmpty(view.getContentDescription())) {
+                    && TextUtils.isEmpty(view.getContentDescription())
+                    && !hasWeChatImageMessageParent(view)) {
                 return true;
             }
         }
@@ -10969,7 +10983,8 @@ public final class Bridge {
         // layers above the message, without discarding custom-drawn hosts.
         boolean emptyLayout = v instanceof ViewGroup && ((ViewGroup) v).getChildCount() == 0
                 && v.willNotDraw() && v.getForeground() == null;
-        boolean emptyImage = v instanceof ImageView && ((ImageView) v).getDrawable() == null;
+        // Custom ImageView subclasses may draw their own bitmap with no drawable.
+        boolean emptyImage = v.getClass() == ImageView.class && ((ImageView) v).getDrawable() == null;
         if ((!(v instanceof ViewGroup) || emptyLayout) && !isComposeView(v) && !isWebViewLike(v)
                 && !(v instanceof TextView) && (!(v instanceof ImageView) || emptyImage)
                 && !isTextLikeView(v)) {
