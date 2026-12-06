@@ -10941,10 +10941,13 @@ public final class Bridge {
     private static boolean isPassthroughOverlay(View v) {
         if (v == null) return false;
         String name = v.getClass().getName();
+        // Swipe-back / Slidr layouts often OWN the content (WeChat's entire
+        // chat lives below SwipeBackLayout). Descend into these groups; only
+        // their leaf gesture layers may be discarded as overlays.
+        boolean navigationLayer = name.contains("Slidr") || name.contains("SwipeBack")
+                || name.contains("SlideBack");
         if (name.contains("CanvasProxyView")
-                || name.contains("Slidr")
-                || name.contains("SwipeBack")
-                || name.contains("SlideBack")
+                || (navigationLayer && !(v instanceof ViewGroup))
                 || name.contains("TouchProxy")
                 || name.contains("GestureOverlay")
                 || name.contains("TouchInterceptor")
@@ -10962,8 +10965,14 @@ public final class Bridge {
             }
         } catch (Throwable ignored) {
         }
-        if (!(v instanceof ViewGroup) && !isComposeView(v) && !isWebViewLike(v)
-                && !(v instanceof TextView) && !(v instanceof ImageView) && !isTextLikeView(v)) {
+        // A single-branch hit test must see through empty layout / image
+        // layers above the message, without discarding custom-drawn hosts.
+        boolean emptyLayout = v instanceof ViewGroup && ((ViewGroup) v).getChildCount() == 0
+                && v.willNotDraw() && v.getForeground() == null;
+        boolean emptyImage = v instanceof ImageView && ((ImageView) v).getDrawable() == null;
+        if ((!(v instanceof ViewGroup) || emptyLayout) && !isComposeView(v) && !isWebViewLike(v)
+                && !(v instanceof TextView) && (!(v instanceof ImageView) || emptyImage)
+                && !isTextLikeView(v)) {
             Drawable bg = v.getBackground();
             if (bg == null || bg.getOpacity() == PixelFormat.TRANSPARENT) {
                 if (!v.isClickable() && !v.isLongClickable()) {
