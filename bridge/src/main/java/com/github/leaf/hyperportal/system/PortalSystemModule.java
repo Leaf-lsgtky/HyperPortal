@@ -472,7 +472,11 @@ public final class PortalSystemModule {
             if (authority != null
                     && GRANT_WHITELIST_AUTHORITIES.contains(authority)
                     && isCoreUid(((Integer) args.get(0)).intValue())) {
-                int targetUid = resolveTargetUid(args.get(1));
+                // The framework already resolves the target user's uid (the
+                // final argument). Preserve it for cloned-app grants instead
+                // of always substituting the user-0 package's uid.
+                int targetUid = args.get(4) instanceof Integer ? (Integer) args.get(4) : -1;
+                if (targetUid < 0) targetUid = resolveTargetUid(args.get(1));
                 if (targetUid >= 0) {
                     log(PortalLog.INFO, TAG, "system-uid uri grant allowed for " + authority
                             + " -> " + args.get(1) + " (" + targetUid + ")");
@@ -1316,7 +1320,9 @@ public final class PortalSystemModule {
                 return chain.proceed();
             }
             ClipDescription description = ((ClipData) clipObject).getDescription();
-            if (description == null || description.filterMimeTypes(DRAG_MIME) == null) {
+            boolean dockDrag = description != null
+                    && description.filterMimeTypes(TransferDockContract.DRAG_MIME) != null;
+            if (!dockDrag && (description == null || description.filterMimeTypes(DRAG_MIME) == null)) {
                 return chain.proceed(); // not a HyperPortal drag
             }
             List<Object> args = chain.getArgs();
@@ -1327,6 +1333,17 @@ public final class PortalSystemModule {
             Object targetWin = findWindowByInputToken(wms, args.get(0));
             Object sourceWin = getField(dragState, "mDragWindow");
             if (targetWin == null || sourceWin == null) {
+                return chain.proceed();
+            }
+            if (dockDrag) {
+                // Native drag grants can end before the receiver's asynchronous
+                // image reader runs. Grant only the actual release target, before
+                // it receives ACTION_DROP, without pre-granting every share app.
+                try {
+                    grantNativeDockDropUris(dragState, (ClipData) clipObject, wms, sourceWin, targetWin);
+                } catch (Throwable failure) {
+                    log(PortalLog.WARN, TAG, "nativeDockDrop grant failed: " + failure);
+                }
                 return chain.proceed();
             }
             if (!isSameWindowOrPage(targetWin, sourceWin)) {
@@ -1352,6 +1369,50 @@ public final class PortalSystemModule {
             log(PortalLog.WARN, TAG, "same-window guard failed: " + throwable);
             return chain.proceed();
         }
+    }
+
+    private static void grantNativeDockDropUris(Object dragState, ClipData clip, Object wms,
+            Object sourceWin, Object targetWin) throws Exception {
+        String targetPkg = packageOf(targetWin);
+        if (DROP_SHARE_DENY_PACKAGES.contains(targetPkg)) return;
+        Object notified = getField(dragState, "mNotifiedWindows");
+        Object flags = getField(dragState, "mFlags");
+        if (!PortalDropGrantPolicy.canGrant(true,
+                flags instanceof Number && (((Number) flags).intValue()
+                        & android.view.View.DRAG_FLAG_GLOBAL_URI_READ) != 0,
+                packageOf(sourceWin), targetPkg, getField(targetWin, "mActivityRecord") != null,
+                notified instanceof List && ((List<?>) notified).contains(targetWin))) return;
+        Context context = resolveWmContext(wms);
+        if (context == null) return;
+
+        // Match the receiving window's user, including cloned-app tasks. A user-0
+        // grant must not accidentally authorize the main app instead of its clone.
+        Object owner = getField(targetWin, "mOwnerUid");
+        if (!(owner instanceof Number)) return;
+        int targetUid = ((Number) owner).intValue();
+        if (targetUid < 0) return;
+        int targetUserId = targetUid / 100000;
+        if (targetUserId != android.os.Process.myUid() / 100000) {
+            Method createContext = Context.class.getMethod("createContextAsUser",
+                    android.os.UserHandle.class, int.class);
+            context = (Context) createContext.invoke(context,
+                    android.os.UserHandle.getUserHandleForUid(targetUid), 0);
+        }
+        long identity = android.os.Binder.clearCallingIdentity();
+        int granted = 0;
+        try {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri == null || !PortalDropGrantPolicy.isOwnFile(
+                        uri.getScheme(), uri.getAuthority(), uri.getPathSegments())) continue;
+                context.grantUriPermission(targetPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                granted++;
+            }
+        } finally {
+            android.os.Binder.restoreCallingIdentity(identity);
+        }
+        if (granted > 0) log(PortalLog.INFO, TAG, "nativeDockDrop granted " + granted
+                + " uri(s) to " + targetPkg + " uid=" + targetUid);
     }
 
     /**

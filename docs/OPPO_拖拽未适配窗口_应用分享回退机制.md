@@ -1382,6 +1382,12 @@ label_032f → b == 3 → hm.v0(flag, 0, 0, "", m7.a)   // 直接按 m7.a 发送
 微信报告 drop 成功却不发送图片，或微博把 SystemUI 私有路径当作上传源。
 `PortalFileMetadataTest` 覆盖两套 URI、空 projection 与显式 `_data` 查询。
 
+原生中转站拖出还需要在 `DragState.reportDropWindowLock()` 投递 `ACTION_DROP` 前，
+只向实际落点活动窗口授权本次文件 URI 的读取权限。部分接收方在 drop 返回后才异步读取，
+不能依赖其正确持有临时拖放授权；只有旧分享回退曾给某张图单独授权时，才会偶然可用。
+授权限于 SystemUI 发起、带中转站标记和读取标志的拖放，以及本模块两个文件命名空间；
+不在开始拖动或悬停时向所有分享应用预授权。`PortalDropGrantPolicyTest` 覆盖此边界。
+
 | 调用方 | 查询方式 | 需要 | 我们的应答 |
 | :--- | :--- | :--- | :--- |
 | 微博「发送给好友」 | `query(uri, {"_data"}, …)` | **不能**有 `_data`（有就把 null 当路径） | 显式请求 `_data` → 不返回该列，只给 `_display_name` |
