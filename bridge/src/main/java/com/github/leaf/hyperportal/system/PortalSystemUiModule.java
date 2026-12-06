@@ -524,8 +524,11 @@ public final class PortalSystemUiModule {
             if (!target.isFile()) {
                 throw new java.io.FileNotFoundException("Not found: " + uri);
             }
-            return android.os.ParcelFileDescriptor.open(
+            android.os.ParcelFileDescriptor descriptor = android.os.ParcelFileDescriptor.open(
                     target, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+            PortalLog.d(TAG, "incoming open uid=" + android.os.Binder.getCallingUid()
+                    + " size=" + target.length());
+            return descriptor;
         }
         return chain.proceed();
     }
@@ -583,31 +586,13 @@ public final class PortalSystemUiModule {
                 sStagingRegistry.awaitReady(name, STAGING_WAIT_TIMEOUT_MS);
             }
             File file = new File(getIncomingDir(ctx), name);
-            String[] cols = projection != null ? projection : new String[]{
-                    android.provider.OpenableColumns.DISPLAY_NAME,
-                    android.provider.OpenableColumns.SIZE
-            };
-            String[] names = new String[cols.length];
-            Object[] values = new Object[cols.length];
-            int count = 0;
-            for (String col : cols) {
-                if (android.provider.OpenableColumns.DISPLAY_NAME.equals(col)) {
-                    names[count] = android.provider.OpenableColumns.DISPLAY_NAME;
-                    values[count++] = file.getName();
-                } else if (android.provider.OpenableColumns.SIZE.equals(col)) {
-                    names[count] = android.provider.OpenableColumns.SIZE;
-                    values[count++] = file.isFile() ? file.length() : 0L;
-                } else if ("_data".equals(col)) {
-                    names[count] = "_data";
-                    values[count++] = file.getAbsolutePath();
-                }
-            }
-            String[] finalNames = new String[count];
-            Object[] finalValues = new Object[count];
-            System.arraycopy(names, 0, finalNames, 0, count);
-            System.arraycopy(values, 0, finalValues, 0, count);
-            android.database.MatrixCursor cursor = new android.database.MatrixCursor(finalNames, 1);
-            cursor.addRow(finalValues);
+            PortalFileMetadata metadata = PortalFileMetadata.forQuery(uri.toString(), file.getName(),
+                    file.isFile() ? file.length() : 0L, projection);
+            android.database.MatrixCursor cursor = new android.database.MatrixCursor(metadata.columns, 1);
+            cursor.addRow(metadata.values);
+            PortalLog.d(TAG, "incoming query uid=" + android.os.Binder.getCallingUid()
+                    + " projection=" + java.util.Arrays.toString(projection)
+                    + " columns=" + java.util.Arrays.toString(metadata.columns));
             return cursor;
         }
         return chain.proceed();

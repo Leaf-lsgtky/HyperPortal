@@ -1376,6 +1376,12 @@ label_032f → b == 3 → hm.v0(flag, 0, 0, "", m7.a)   // 直接按 m7.a 发送
 
 #### 6.6.4 修复规则：按 projection 区分两个反向需求
 
+维护说明（2026-12-06）：文件迁移到 SystemUI provider 后，这套规则由
+`PortalFileMetadata.forQuery()` 统一实现，临时 `hyperportal_incoming` 和持久化
+`hyperportal_transfer_dock` 两个命名空间都必须调用。迁移时漏掉本规则会导致
+微信报告 drop 成功却不发送图片，或微博把 SystemUI 私有路径当作上传源。
+`PortalFileMetadataTest` 覆盖两套 URI、空 projection 与显式 `_data` 查询。
+
 | 调用方 | 查询方式 | 需要 | 我们的应答 |
 | :--- | :--- | :--- | :--- |
 | 微博「发送给好友」 | `query(uri, {"_data"}, …)` | **不能**有 `_data`（有就把 null 当路径） | 显式请求 `_data` → 不返回该列，只给 `_display_name` |

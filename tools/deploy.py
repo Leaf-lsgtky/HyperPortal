@@ -89,6 +89,8 @@ def monitor_logs():
         "TopIslandAppBar:V",
         "TransferDockIsland:V",
         "TransferDockNativeIsland:V",
+        "TransferDockPanel:V",
+        "TransferDockFiles:V",
         "LSPosedFramework:I",
         "*:S"
     ]
